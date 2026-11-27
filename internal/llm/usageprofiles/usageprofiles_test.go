@@ -2,6 +2,7 @@ package usageprofiles
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -26,7 +27,7 @@ func course(n, reqs, in, out int, alias, ua string) []Row {
 
 func TestComputeFigures(t *testing.T) {
 	rows := course(6, 10, 13000, 200, "code", "Positron/2026.11 (darwin)")
-	rep := Compute(rows, t0.Add(-time.Hour), t0.Add(24*time.Hour), 5, 4, t0)
+	rep := compute(rows, t0.Add(-time.Hour), t0.Add(24*time.Hour), 5, 4, t0)
 	if len(rep.Models) != 1 || rep.Requests != 60 || rep.UserAgentCoverage != 1 {
 		t.Fatalf("report = %+v", rep)
 	}
@@ -61,7 +62,7 @@ func TestTooFewKeysAndRange(t *testing.T) {
 	rows := append(course(4, 10, 1000, 100, "agent", ""), course(5, 2, 4000, 800, "chat-default", "")...)
 	// A request outside the range does not count.
 	rows = append(rows, Row{Key: "hash-x", Alias: "chat-default", Input: 1, Output: 1, Start: t0.Add(-48 * time.Hour)})
-	rep := Compute(rows, t0.Add(-time.Hour), t0.Add(time.Hour), 5, 4, t0)
+	rep := compute(rows, t0.Add(-time.Hour), t0.Add(time.Hour), 5, 4, t0)
 	if len(rep.Models) != 1 || rep.Models[0].Alias != "chat-default" || rep.Models[0].Requests != 10 {
 		t.Fatalf("an alias with 4 keys is left out: %+v", rep.Models)
 	}
@@ -80,7 +81,7 @@ func TestPercentilesConcurrencyAndPeak(t *testing.T) {
 		}
 		rows = append(rows, Row{Key: key, Alias: "agent", Input: 1000 * (k + 1), Start: t0.Add(40 * time.Second), End: t0.Add(50 * time.Second)})
 	}
-	p := Compute(rows, t0.Add(-time.Hour), t0.Add(time.Hour), 5, 4, t0).Models[0]
+	p := compute(rows, t0.Add(-time.Hour), t0.Add(time.Hour), 5, 4, t0).Models[0]
 	if p.ConcurrencyPerKey.Median != 3 {
 		t.Errorf("concurrency = %+v", p.ConcurrencyPerKey)
 	}
@@ -103,14 +104,15 @@ func TestUserAgentKinds(t *testing.T) {
 }
 
 type fakeSource struct {
-	rows []Row
-	err  error
-	from time.Time
+	rows   []Row
+	err    error
+	from   time.Time
+	window int
 }
 
-func (f *fakeSource) SpendRows(_ context.Context, from, _ time.Time) ([]Row, error) {
-	f.from = from
-	return f.rows, f.err
+func (f *fakeSource) Aggregate(_ context.Context, from, to time.Time, windowHours int) (Aggregates, error) {
+	f.from, f.window = from, windowHours
+	return aggregate(f.rows, from, to, windowHours), f.err
 }
 
 func TestServiceKeepsTheLastReport(t *testing.T) {
@@ -122,8 +124,8 @@ func TestServiceKeepsTheLastReport(t *testing.T) {
 	if err := s.Refresh(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	if !src.from.Equal(t0.Add(time.Hour).AddDate(0, 0, -14)) {
-		t.Errorf("from = %v", src.from)
+	if !src.from.Equal(t0.Add(time.Hour).AddDate(0, 0, -14)) || src.window != 4 {
+		t.Errorf("from = %v, window = %d", src.from, src.window)
 	}
 	src.err = errors.New("litellm down")
 	if err := s.Refresh(context.Background()); err == nil {
@@ -131,5 +133,81 @@ func TestServiceKeepsTheLastReport(t *testing.T) {
 	}
 	if rep, ok := s.Report(); !ok || len(rep.Models) != 1 {
 		t.Errorf("the previous report stays: %+v", rep)
+	}
+}
+
+// Build applies the thresholds and rounds: an alias, a figure and a kind of client each need minKeys keys.
+func TestBuildThresholdsAndRounding(t *testing.T) {
+	a := Aggregates{Requests: 300, WithUserAgent: 150, Aliases: map[string]AliasAgg{
+		"code": {Requests: 200, Keys: 6, KeyHours: 30,
+			Figures: map[string]Dist{
+				FigInput:       {Median: 12345.678, P90: 20000.04, Samples: 200, Keys: 6},
+				FigOutput:      {Median: 100, P90: 300, Samples: 200, Keys: 4},
+				FigConcurrency: {Samples: 0, Keys: 6},
+			},
+			UserAgents: map[string]Count{"positron": {Requests: 100, Keys: 5}, "other": {Requests: 20, Keys: 2}}},
+		"agent": {Requests: 100, Keys: 4, Figures: map[string]Dist{FigInput: {Median: 1, Samples: 100, Keys: 4}}},
+		"":      {Requests: 5, Keys: 9},
+	}}
+	rep := Build(a, t0, t0.Add(time.Hour), 5, 0, t0)
+	if rep.WindowHours != 4 || rep.Requests != 300 || rep.UserAgentCoverage != 0.5 || len(rep.Models) != 1 {
+		t.Fatalf("report = %+v", rep)
+	}
+	p := rep.Models[0]
+	if p.Alias != "code" || p.Keys != 6 || p.KeyHours != 30 || p.Requests != 200 {
+		t.Errorf("profile = %+v", p)
+	}
+	if s := p.InputTokensPerRequest; s == nil || s.Median != 12345.7 || s.P90 != 20000 || s.Samples != 200 || s.Keys != 6 {
+		t.Errorf("input = %+v", s)
+	}
+	if p.OutputTokensPerRequest != nil || p.ConcurrencyPerKey != nil || p.PeakTPMPerKey != nil {
+		t.Errorf("figures under the threshold, without values or missing are left out: %+v", p)
+	}
+	if len(p.UserAgents) != 1 || p.UserAgents["positron"] != 0.5 {
+		t.Errorf("user agents = %v", p.UserAgents)
+	}
+}
+
+// collect maps the query's rows: the totals, an alias's totals and key-hours, its figures and kinds of client.
+func TestCollect(t *testing.T) {
+	f := func(v float64) sql.NullFloat64 { return sql.NullFloat64{Float64: v, Valid: true} }
+	a := collect([]aggRow{
+		{figure: "requests", n: 70, keys: 7},
+		{alias: "code", figure: "alias", n: 60, keys: 6},
+		{alias: "code", figure: "key_hours", n: 6, keys: 6},
+		{alias: "code", figure: FigPeakTPM, median: f(13200), p90: f(14000.5), n: 6, keys: 6},
+		{alias: "code", figure: "user_agent", kind: "vscode", n: 30, keys: 5},
+		{alias: "agent", figure: "alias", n: 10, keys: 1},
+	})
+	if a.Requests != 70 || a.WithUserAgent != 7 || len(a.Aliases) != 2 {
+		t.Fatalf("aggregates = %+v", a)
+	}
+	c := a.Aliases["code"]
+	if c.Requests != 60 || c.Keys != 6 || c.KeyHours != 6 || c.Figures[FigPeakTPM] != (Dist{Median: 13200, P90: 14000.5, Samples: 6, Keys: 6}) || c.UserAgents["vscode"] != (Count{Requests: 30, Keys: 5}) {
+		t.Errorf("code = %+v", c)
+	}
+}
+
+// The query takes the range as its only two parameters, the key window in seconds, and every kind of client of userAgentKind.
+func TestAggregateQuery(t *testing.T) {
+	q := aggregateQuery(4)
+	if strings.Count(q, "?") != 2 || !strings.Contains(q, "floor(s / 14400)") || !strings.Contains(q, `"LiteLLM_SpendLogs"`) {
+		t.Errorf("query:\n%s", q)
+	}
+	if !strings.Contains(aggregateQuery(0), "floor(s / 14400)") || !strings.Contains(aggregateQuery(24), "floor(s / 86400)") {
+		t.Error("key window")
+	}
+	for _, k := range uaKinds {
+		for _, n := range k.needles {
+			if !strings.Contains(q, "'"+n+"'") {
+				t.Errorf("needle %q missing", n)
+			}
+		}
+		if !strings.Contains(q, "THEN '"+k.kind+"'") {
+			t.Errorf("kind %q missing", k.kind)
+		}
+	}
+	if strings.Contains(q, "messages") || strings.Contains(q, "response") {
+		t.Error("the query reads no content")
 	}
 }

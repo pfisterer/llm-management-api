@@ -451,10 +451,16 @@ func run(cfg Config, log *zap.SugaredLogger) error {
 		budgets = webserver.NewBudgetSync(webserver.BudgetSync{Lite: lite, Keys: keySvc, Access: accessSvc, Quota: quota, Interval: cfg.BudgetSyncInterval, Log: log})
 		onTree = budgets.Nudge
 	}
-	// The usage profiles: LiteLLM's spend logs of the last days, reduced to aggregates per model alias, computed now and then every USAGE_PROFILES_INTERVAL_HOURS (nightly), never per request.
+	// The usage profiles: LiteLLM's spend logs of the last days, aggregated per model alias in LiteLLM's database (only the distributions reach this process), computed now and then every USAGE_PROFILES_INTERVAL_HOURS (nightly), never per request.
 	var profiles *usageprofiles.Service
 	if cfg.UsageProfilesEnabled && cfg.UsageProfileDays > 0 && cfg.TreeToken != "" {
-		profiles = &usageprofiles.Service{Source: spendSource{lite}, Days: cfg.UsageProfileDays, MinKeys: cfg.UsageProfileMinKeys, WindowHours: keyWindowHours(cfg.LLMKeyBudgetWindow)}
+		if cfg.UsageProfileDBConnection == "" {
+			log.Warnw("usage profiles enabled without USAGE_PROFILES_DB_CONNECTION_STRING (LiteLLM's database): left off")
+		} else if src, err := usageprofiles.OpenSQLSource(cfg.UsageProfileDBConnection, cfg.UsageProfileQueryTimeout); err != nil {
+			log.Warnw("usage profiles: LiteLLM's database not usable, left off", "error", err)
+		} else {
+			profiles = &usageprofiles.Service{Source: src, Days: cfg.UsageProfileDays, MinKeys: cfg.UsageProfileMinKeys, WindowHours: keyWindowHours(cfg.LLMKeyBudgetWindow)}
+		}
 	}
 	// An interface holding a nil *Service is not nil: hand the server a real nil when the profiles are off, so it answers 503 instead of calling a nil service.
 	var profileReport webserver.ProfileReport

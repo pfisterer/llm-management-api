@@ -96,8 +96,10 @@ type Config struct {
 	LLMBaseModels []string
 	// Every key's short-term safety budget: this share of its project's budget per window.
 	LLMKeyBudgetShare float64
-	// The usage profiles of the LLM gateway (GET /v1/usage-profiles): whether they are computed at all (USAGE_PROFILES_ENABLED, default false: the computation reads the spend logs into memory, which a large LiteLLM database does not fit; off, the endpoint answers 503 and the estimator uses its own profiles), the days read from LiteLLM's spend logs (0 = off), the distinct keys a figure needs, the hours between two computations.
+	// The usage profiles of the LLM gateway (GET /v1/usage-profiles): whether they are computed at all (USAGE_PROFILES_ENABLED, default false; off, the endpoint answers 503 and the estimator uses its own profiles), the connection to LiteLLM's database in which the spend logs are aggregated (USAGE_PROFILES_DB_CONNECTION_STRING, a role that may read "LiteLLM_SpendLogs"; empty = off), the bound of that query, the days of spend logs (0 = off), the distinct keys a figure needs, the hours between two computations.
 	UsageProfilesEnabled      bool
+	UsageProfileDBConnection  string
+	UsageProfileQueryTimeout  time.Duration
 	UsageProfileDays          int
 	UsageProfileMinKeys       int
 	UsageProfileIntervalHours int
@@ -235,6 +237,8 @@ func LoadConfig() (Config, error) {
 	cfg.GroupDirsRemove = envconf.Bool("WORKSPACE_GROUP_DIRS_REMOVE", false)
 	cfg.TreeToken = envconf.String("TREE_API_TOKEN", "")
 	cfg.UsageProfilesEnabled = envconf.Bool("USAGE_PROFILES_ENABLED", false)
+	cfg.UsageProfileDBConnection = envconf.String("USAGE_PROFILES_DB_CONNECTION_STRING", "")
+	cfg.UsageProfileQueryTimeout = time.Duration(max(envconf.Int("USAGE_PROFILES_QUERY_TIMEOUT_SECONDS", 600), 1)) * time.Second
 	cfg.UsageProfileDays = envconf.Int("USAGE_PROFILES_DAYS", 14)
 	cfg.UsageProfileMinKeys = max(envconf.Int("USAGE_PROFILES_MIN_KEYS", 5), 1)
 	cfg.UsageProfileIntervalHours = max(envconf.Int("USAGE_PROFILES_INTERVAL_HOURS", 24), 1)

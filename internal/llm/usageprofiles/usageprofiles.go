@@ -1,26 +1,14 @@
-// Package usageprofiles computes how the LLM gateway is used, per model alias, from LiteLLM's spend logs: tokens per request, per active key-hour and per key in a 4-hour window, requests per key-hour, the busiest minute and the requests at once of an active key. Only aggregates leave the package, and only those over enough distinct keys (MinKeys): nothing per person, key, team or project. The resource estimator of openstack-management-api reads them (GET /v1/usage-profiles) to replace its assumed profiles where enough was measured.
+// Package usageprofiles computes how the LLM gateway is used, per model alias, from LiteLLM's spend logs: tokens per request, per active key-hour and per key in a 4-hour window, requests per key-hour, the busiest minute and the requests at once of an active key. The spend logs are reduced where they are, in LiteLLM's database (SQLSource): only distributions per alias and figure reach the service, a few hundred rows however many requests the range holds. Only aggregates leave the package, and only those over enough distinct keys (MinKeys): nothing per person, key, team or project. The resource estimator of openstack-management-api reads them (GET /v1/usage-profiles) to replace its assumed profiles where enough was measured.
 package usageprofiles
 
 import (
 	"context"
 	"math"
-	"slices"
 	"sort"
 	"strings"
 	"sync"
 	"time"
 )
-
-// Row is one request of the spend logs, as far as the profiles need it. Key is LiteLLM's hashed key; it never leaves the package.
-type Row struct {
-	Key       string
-	Alias     string
-	Input     int
-	Output    int
-	Start     time.Time
-	End       time.Time
-	UserAgent string
-}
 
 // Stat is a distribution: its median and 90th percentile, over Samples values from Keys distinct keys.
 type Stat struct {
@@ -65,195 +53,114 @@ type Report struct {
 	Models            []Profile `json:"models"`
 }
 
-// Compute builds the report of rows in [from, to). Aliases with fewer than minKeys keys are left out, and so is any figure with fewer.
-func Compute(rows []Row, from, to time.Time, minKeys, windowHours int, now time.Time) Report {
-	if minKeys < 1 {
-		minKeys = 1
-	}
+// The figures of an alias, by the name the source reports them under.
+const (
+	FigInput         = "input_tokens_per_request"
+	FigOutput        = "output_tokens_per_request"
+	FigTokensPerHour = "tokens_per_key_hour"
+	FigReqPerHour    = "requests_per_key_hour"
+	FigPeakTPM       = "peak_tpm_per_key"
+	FigConcurrency   = "concurrency_per_key"
+	FigWindow        = "tokens_per_key_window"
+)
+
+// Dist is a distribution as the source computed it, unrounded: median and P90 interpolated linearly between the sorted values (percentile_cont), over Samples values from Keys distinct keys.
+type Dist struct {
+	Median, P90   float64
+	Samples, Keys int
+}
+
+// Count is how many requests, and from how many distinct keys.
+type Count struct {
+	Requests, Keys int
+}
+
+// AliasAgg is what the source measured of one alias, before any key threshold.
+type AliasAgg struct {
+	Requests, Keys, KeyHours int
+	// Figures by name (Fig…).
+	Figures map[string]Dist
+	// UserAgents by kind of client (userAgentKind).
+	UserAgents map[string]Count
+}
+
+// Aggregates is everything the source hands over for a time range: totals and distributions per alias, never a request or a key.
+type Aggregates struct {
+	// Requests is every request counted, WithUserAgent those whose user agent the spend logs carry.
+	Requests, WithUserAgent int
+	Aliases                 map[string]AliasAgg
+}
+
+// Build turns the aggregates of [from, to) into the report: aliases with fewer than minKeys keys are left out, and so is any figure or kind of client with fewer; values are rounded.
+func Build(a Aggregates, from, to time.Time, minKeys, windowHours int, now time.Time) Report {
+	minKeys = max(minKeys, 1)
 	if windowHours < 1 {
 		windowHours = 4
 	}
-	rep := Report{From: from, To: to, ComputedAt: now, MinKeys: minKeys, WindowHours: windowHours, Models: []Profile{}}
-	byAlias := map[string][]Row{}
-	withUA := 0
-	for _, r := range rows {
-		if r.Key == "" || r.Alias == "" || r.Start.Before(from) || !r.Start.Before(to) {
+	rep := Report{From: from, To: to, ComputedAt: now, MinKeys: minKeys, WindowHours: windowHours, Requests: a.Requests, Models: []Profile{}}
+	if a.Requests > 0 {
+		rep.UserAgentCoverage = round(float64(a.WithUserAgent)/float64(a.Requests), 3)
+	}
+	aliases := make([]string, 0, len(a.Aliases))
+	for alias := range a.Aliases {
+		aliases = append(aliases, alias)
+	}
+	sort.Strings(aliases)
+	for _, alias := range aliases {
+		ag := a.Aliases[alias]
+		if alias == "" || ag.Keys < minKeys {
 			continue
 		}
-		rep.Requests++
-		if r.UserAgent != "" {
-			withUA++
+		stat := func(name string) *Stat {
+			d, ok := ag.Figures[name]
+			if !ok || d.Keys < minKeys || d.Samples == 0 {
+				return nil
+			}
+			return &Stat{Median: round(d.Median, 1), P90: round(d.P90, 1), Samples: d.Samples, Keys: d.Keys}
 		}
-		byAlias[r.Alias] = append(byAlias[r.Alias], r)
-	}
-	if rep.Requests > 0 {
-		rep.UserAgentCoverage = round(float64(withUA)/float64(rep.Requests), 3)
-	}
-	for _, alias := range sortedKeys(byAlias) {
-		if p, ok := profile(alias, byAlias[alias], minKeys, windowHours); ok {
-			rep.Models = append(rep.Models, p)
+		p := Profile{Alias: alias, Requests: ag.Requests, Keys: ag.Keys, KeyHours: ag.KeyHours,
+			InputTokensPerRequest: stat(FigInput), OutputTokensPerRequest: stat(FigOutput),
+			TokensPerKeyHour: stat(FigTokensPerHour), RequestsPerKeyHour: stat(FigReqPerHour),
+			PeakTPMPerKey: stat(FigPeakTPM), ConcurrencyPerKey: stat(FigConcurrency), TokensPerKeyWindow: stat(FigWindow)}
+		for kind, c := range ag.UserAgents {
+			if kind == "" || c.Keys < minKeys || ag.Requests == 0 {
+				continue
+			}
+			if p.UserAgents == nil {
+				p.UserAgents = map[string]float64{}
+			}
+			p.UserAgents[kind] = round(float64(c.Requests)/float64(ag.Requests), 3)
 		}
+		rep.Models = append(rep.Models, p)
 	}
 	return rep
 }
 
-type bucket struct {
-	key  string
-	slot int64
-}
-
-func profile(alias string, rows []Row, minKeys, windowHours int) (Profile, bool) {
-	keys := map[string]bool{}
-	for _, r := range rows {
-		keys[r.Key] = true
-	}
-	if len(keys) < minKeys {
-		return Profile{}, false
-	}
-	p := Profile{Alias: alias, Requests: len(rows), Keys: len(keys)}
-	in := sample{}
-	out := sample{}
-	hourTokens := map[bucket]float64{}
-	hourRequests := map[bucket]float64{}
-	minuteTokens := map[bucket]float64{}
-	windowTokens := map[bucket]float64{}
-	byHour := map[bucket][]Row{}
-	uaKeys := map[string]map[string]bool{}
-	uaCount := map[string]int{}
-	for _, r := range rows {
-		in.add(r.Key, float64(r.Input))
-		out.add(r.Key, float64(r.Output))
-		h := bucket{r.Key, r.Start.Unix() / 3600}
-		tok := float64(r.Input + r.Output)
-		hourTokens[h] += tok
-		hourRequests[h]++
-		byHour[h] = append(byHour[h], r)
-		minuteTokens[bucket{r.Key, r.Start.Unix() / 60}] += tok
-		windowTokens[bucket{r.Key, r.Start.Unix() / int64(3600*windowHours)}] += tok
-		if kind := userAgentKind(r.UserAgent); kind != "" {
-			if uaKeys[kind] == nil {
-				uaKeys[kind] = map[string]bool{}
-			}
-			uaKeys[kind][r.Key] = true
-			uaCount[kind]++
-		}
-	}
-	p.KeyHours = len(hourTokens)
-	perHour, reqHour, peak, conc, window := sample{}, sample{}, sample{}, sample{}, sample{}
-	for h, v := range hourTokens {
-		perHour.add(h.key, v)
-		reqHour.add(h.key, hourRequests[h])
-	}
-	peakOfHour := map[bucket]float64{}
-	for m, v := range minuteTokens {
-		h := bucket{m.key, m.slot / 60}
-		peakOfHour[h] = max(peakOfHour[h], v)
-	}
-	for h, rs := range byHour {
-		peak.add(h.key, peakOfHour[h])
-		conc.add(h.key, float64(maxOverlap(rs)))
-	}
-	for w, v := range windowTokens {
-		window.add(w.key, v)
-	}
-	p.InputTokensPerRequest = in.stat(minKeys)
-	p.OutputTokensPerRequest = out.stat(minKeys)
-	p.TokensPerKeyHour = perHour.stat(minKeys)
-	p.RequestsPerKeyHour = reqHour.stat(minKeys)
-	p.PeakTPMPerKey = peak.stat(minKeys)
-	p.ConcurrencyPerKey = conc.stat(minKeys)
-	p.TokensPerKeyWindow = window.stat(minKeys)
-	for kind, ks := range uaKeys {
-		if len(ks) >= minKeys {
-			if p.UserAgents == nil {
-				p.UserAgents = map[string]float64{}
-			}
-			p.UserAgents[kind] = round(float64(uaCount[kind])/float64(len(rows)), 3)
-		}
-	}
-	return p, true
-}
-
-// maxOverlap is the most requests running at the same time: a request runs from Start to End (End missing: an instant).
-func maxOverlap(rs []Row) int {
-	type ev struct {
-		t     time.Time
-		delta int
-	}
-	evs := make([]ev, 0, 2*len(rs))
-	for _, r := range rs {
-		end := r.End
-		if end.Before(r.Start) {
-			end = r.Start
-		}
-		evs = append(evs, ev{r.Start, 1}, ev{end, -1})
-	}
-	// At the same instant an end comes before a start: back-to-back requests do not overlap.
-	sort.Slice(evs, func(i, j int) bool {
-		if evs[i].t.Equal(evs[j].t) {
-			return evs[i].delta < evs[j].delta
-		}
-		return evs[i].t.Before(evs[j].t)
-	})
-	cur, top := 0, 0
-	for _, e := range evs {
-		cur += e.delta
-		top = max(top, cur)
-	}
-	return max(top, 1)
+// uaKinds are the coarse kinds of client, tried in order, each by substrings of the lower-cased user agent; userAgentKind and the SQL of SQLSource both read them, so the two agree.
+var uaKinds = []struct {
+	kind    string
+	needles []string
+}{
+	{"positron", []string{"positron"}},
+	{"vscode", []string{"vscode", "continue", "cline", "roo", "copilot"}},
+	{"chat", []string{"librechat", "mozilla"}},
+	{"script", []string{"openai/", "openai-python", "python", "node", "curl", "go-http"}},
 }
 
 // userAgentKind is a coarse kind of client from a user agent, never the string itself: Positron, VS Code (with Continue, Cline and the like), a browser chat, the OpenAI SDKs, other.
 func userAgentKind(ua string) string {
 	ua = strings.ToLower(strings.TrimSpace(ua))
-	switch {
-	case ua == "":
+	if ua == "" {
 		return ""
-	case strings.Contains(ua, "positron"):
-		return "positron"
-	case strings.Contains(ua, "vscode"), strings.Contains(ua, "continue"), strings.Contains(ua, "cline"), strings.Contains(ua, "roo"), strings.Contains(ua, "copilot"):
-		return "vscode"
-	case strings.Contains(ua, "librechat"), strings.Contains(ua, "mozilla"):
-		return "chat"
-	case strings.Contains(ua, "openai/"), strings.Contains(ua, "openai-python"), strings.Contains(ua, "python"), strings.Contains(ua, "node"), strings.Contains(ua, "curl"), strings.Contains(ua, "go-http"):
-		return "script"
+	}
+	for _, k := range uaKinds {
+		for _, n := range k.needles {
+			if strings.Contains(ua, n) {
+				return k.kind
+			}
+		}
 	}
 	return "other"
-}
-
-// sample collects values with the key each came from.
-type sample struct {
-	values []float64
-	keys   map[string]bool
-}
-
-func (s *sample) add(key string, v float64) {
-	if s.keys == nil {
-		s.keys = map[string]bool{}
-	}
-	s.values = append(s.values, v)
-	s.keys[key] = true
-}
-
-// stat is the distribution, nil when fewer than minKeys keys stand behind it.
-func (s *sample) stat(minKeys int) *Stat {
-	if len(s.keys) < minKeys || len(s.values) == 0 {
-		return nil
-	}
-	v := slices.Clone(s.values)
-	slices.Sort(v)
-	return &Stat{Median: round(quantile(v, 0.5), 1), P90: round(quantile(v, 0.9), 1), Samples: len(v), Keys: len(s.keys)}
-}
-
-// quantile of sorted values, linearly interpolated.
-func quantile(v []float64, q float64) float64 {
-	if len(v) == 1 {
-		return v[0]
-	}
-	pos := q * float64(len(v)-1)
-	lo := int(math.Floor(pos))
-	hi := min(lo+1, len(v)-1)
-	return v[lo] + (v[hi]-v[lo])*(pos-float64(lo))
 }
 
 func round(v float64, places int) float64 {
@@ -261,18 +168,9 @@ func round(v float64, places int) float64 {
 	return math.Round(v*f) / f
 }
 
-func sortedKeys[V any](m map[string]V) []string {
-	out := make([]string, 0, len(m))
-	for k := range m {
-		out = append(out, k)
-	}
-	sort.Strings(out)
-	return out
-}
-
-// Source reads the spend logs of a time range.
+// Source aggregates the spend logs of a time range, with key windows of windowHours hours.
 type Source interface {
-	SpendRows(ctx context.Context, from, to time.Time) ([]Row, error)
+	Aggregate(ctx context.Context, from, to time.Time, windowHours int) (Aggregates, error)
 }
 
 // Service keeps the last report and computes a new one on Refresh (nightly).
@@ -287,7 +185,7 @@ type Service struct {
 	last *Report
 }
 
-// Refresh reads the last Days days and replaces the report; on an error the previous one stays.
+// Refresh aggregates the last Days days and replaces the report; on an error the previous one stays.
 func (s *Service) Refresh(ctx context.Context) error {
 	now := time.Now
 	if s.Now != nil {
@@ -295,11 +193,15 @@ func (s *Service) Refresh(ctx context.Context) error {
 	}
 	to := now().UTC().Truncate(time.Hour)
 	from := to.AddDate(0, 0, -max(s.Days, 1))
-	rows, err := s.Source.SpendRows(ctx, from, to)
+	window := s.WindowHours
+	if window < 1 {
+		window = 4
+	}
+	agg, err := s.Source.Aggregate(ctx, from, to, window)
 	if err != nil {
 		return err
 	}
-	rep := Compute(rows, from, to, s.MinKeys, s.WindowHours, now().UTC())
+	rep := Build(agg, from, to, s.MinKeys, window, now().UTC())
 	s.mu.Lock()
 	s.last = &rep
 	s.mu.Unlock()
