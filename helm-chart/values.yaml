@@ -38,6 +38,8 @@ secrets:
   harborPrivateCleanupToken: ""
   # Key of the people's pseudonyms in the research log of the GPU cluster's workloads (table research_workloads, HMAC-SHA256, at least 16 characters); empty = the log records no person at all. A new key gives everybody new pseudonyms.
   researchPseudonymKey: ""
+  # Connection string to LiteLLM's database for the usage profiles (usageProfiles), with a role that may read the table "LiteLLM_SpendLogs", e.g. "host=postgres-cluster-rw user=… password=… dbname=litellm port=5432 sslmode=disable"; empty = no usage profiles.
+  usageProfilesDbConnectionString: ""
   # Token of the budget tree (resource-management-api) for /v1/tree; empty = off.
   treeApiToken: ""
   # Token LibreChat sends to the chat exchange (:8089) as its API key; empty = the exchange refuses every request.
@@ -84,6 +86,14 @@ config:
   llmDollarsPerMTokens: "0.5"
   llmKeyBudgetWindow: 4h
   selfServiceUrl: ""
+
+# Usage profiles of the LLM gateway for the budget tree's resource estimator (GET /v1/usage-profiles, with the tree's token): every intervalHours the spend logs of the last days are aggregated per model alias in LiteLLM's database (secrets.usageProfilesDbConnectionString), so only the distributions reach the service; one read-only query, at most queryTimeoutSeconds, with one connection that is not kept. minKeys distinct keys an alias or figure needs. Off by default; on, it also needs the tree's token and the connection string.
+usageProfiles:
+  enabled: false
+  days: 14
+  minKeys: 5
+  intervalHours: 24
+  queryTimeoutSeconds: 600
 
 # GPU part: environments from Git repositories (repo2docker builds in the GPU cluster, images in Harbor) and JupyterHub servers. Off by default; tokens under secrets.
 gpu:

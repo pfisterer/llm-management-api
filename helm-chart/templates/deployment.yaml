@@ -112,6 +112,13 @@ spec:
             - {name: SELF_SERVICE_URL, value: {{ .Values.config.selfServiceUrl | quote }}}
             - name: TREE_API_TOKEN
               valueFrom: {secretKeyRef: {name: {{ $secret }}, key: tree-api-token, optional: true}}
+            - {name: USAGE_PROFILES_ENABLED, value: {{ .Values.usageProfiles.enabled | default false | quote }}}
+            - {name: USAGE_PROFILES_DAYS, value: {{ .Values.usageProfiles.days | default 14 | int64 | quote }}}
+            - {name: USAGE_PROFILES_MIN_KEYS, value: {{ .Values.usageProfiles.minKeys | default 5 | int64 | quote }}}
+            - {name: USAGE_PROFILES_INTERVAL_HOURS, value: {{ .Values.usageProfiles.intervalHours | default 24 | int64 | quote }}}
+            - {name: USAGE_PROFILES_QUERY_TIMEOUT_SECONDS, value: {{ .Values.usageProfiles.queryTimeoutSeconds | default 600 | int64 | quote }}}
+            - name: USAGE_PROFILES_DB_CONNECTION_STRING
+              valueFrom: {secretKeyRef: {name: {{ $secret }}, key: usage-profiles-db-connection-string, optional: true}}
             - {name: MACHINE_BIND, value: ":8087"}
             - {name: METRICS_BIND, value: ":8092"}
             - {name: CHAT_BIND, value: ":8089"}
