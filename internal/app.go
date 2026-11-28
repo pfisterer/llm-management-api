@@ -553,8 +553,13 @@ func run(cfg Config, log *zap.SugaredLogger) error {
 	}
 	if profiles != nil {
 		background.Every(ctx, log, "usage_profiles", time.Duration(cfg.UsageProfileIntervalHours)*time.Hour, true, func(ctx context.Context) {
+			began := time.Now()
 			if err := profiles.Refresh(ctx); err != nil {
-				log.Warnw("usage profiles not computed", "error", err)
+				log.Warnw("usage profiles not computed", "error", err, "took", time.Since(began).Round(time.Millisecond).String())
+				return
+			}
+			if rep, ok := profiles.Report(); ok {
+				log.Infow("usage profiles computed", "requests", rep.Requests, "models", len(rep.Models), "took", time.Since(began).Round(time.Millisecond).String())
 			}
 		})
 	}

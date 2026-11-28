@@ -19,9 +19,9 @@ type SQLSource struct {
 	Timeout time.Duration
 }
 
-// OpenSQLSource connects to LiteLLM's database with dsn lazily (no ping at start: the service starts without it) and with at most one connection, which it does not keep idle: LiteLLM's own pools fill that database's connections.
+// OpenSQLSource connects to LiteLLM's database with dsn lazily (no ping at start: the service starts without it) and with at most one connection, which it does not keep idle: LiteLLM's own pools fill that database's connections. GORM's own logger stays silent: the query takes seconds by design, and its "SLOW SQL" would put the whole query as plain text into the JSON log; errors come back from Aggregate, and the caller logs the run with its duration.
 func OpenSQLSource(dsn string, timeout time.Duration) (*SQLSource, error) {
-	db, err := gorm.Open(postgres.Open(dsn), &gorm.Config{DisableAutomaticPing: true, Logger: logger.Default.LogMode(logger.Warn)})
+	db, err := gorm.Open(postgres.Open(dsn), &gorm.Config{DisableAutomaticPing: true, Logger: logger.Discard})
 	if err != nil {
 		return nil, err
 	}
