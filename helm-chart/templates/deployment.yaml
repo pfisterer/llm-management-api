@@ -47,6 +47,7 @@ spec:
             - {name: http, containerPort: 8086}
             - {name: machine, containerPort: 8087}
             - {name: chat, containerPort: 8089}
+            - {name: chatui, containerPort: 8093}
             - {name: adminlogin, containerPort: 8090}
             - {name: metrics, containerPort: 8092}
             {{- if .Values.gpu.enabled }}
@@ -124,6 +125,10 @@ spec:
             - {name: CHAT_BIND, value: ":8089"}
             - name: CHAT_EXCHANGE_TOKEN
               valueFrom: {secretKeyRef: {name: {{ $secret }}, key: chat-exchange-token, optional: true}}
+            - {name: CHAT_UI_BIND, value: ":8093"}
+            - name: LIBRECHAT_JWT_SECRET
+              valueFrom: {secretKeyRef: {name: {{ $secret }}, key: librechat-jwt-secret, optional: true}}
+            - {name: CHAT_SERVED_RETENTION_DAYS, value: {{ .Values.chatUi.retentionDays | default 30 | int64 | quote }}}
             - {name: ADMIN_LOGIN_BIND, value: ":8090"}
             - {name: LITELLM_GATEWAY_URL, value: {{ required "config.litellmGatewayUrl is required" .Values.config.litellmGatewayUrl | quote }}}
             - {name: LITELLM_UI_USERNAME, value: {{ .Values.config.litellmUiUsername | quote }}}

@@ -16,6 +16,7 @@ import (
 	"github.com/pfisterer/cloud-self-service-golib/authn"
 	"github.com/pfisterer/llm-management-api/internal/access"
 	"github.com/pfisterer/llm-management-api/internal/llm/keys"
+	"github.com/pfisterer/llm-management-api/internal/llm/served"
 	"github.com/pfisterer/llm-management-api/internal/platform/ttlcache"
 	"go.uber.org/zap"
 	"golang.org/x/sync/singleflight"
@@ -31,7 +32,9 @@ type ChatOptions struct {
 	MasterKey string // derives the chat keys (see keys.ChatKey)
 	// Token is the shared secret LibreChat sends as its API key (Authorization: Bearer <token>, from its Secret); empty = every request is refused.
 	Token string
-	Log   *zap.SugaredLogger
+	// Served remembers which model answered (x-litellm-model-name) per person, conversation and answer, for the chat UI's bar (ChatUIRouter); nil = nothing is remembered.
+	Served served.Store
+	Log    *zap.SugaredLogger
 }
 
 // chatKeyTTL is how long a person's access and key count as checked. Every expiry asks the projects again — not only when the key is created, or whoever left their project would keep chatting as long as the key exists.
@@ -70,6 +73,11 @@ func ChatRouter(o ChatOptions) http.Handler {
 					ex.forget(uid)
 				}
 			}
+			if resp.StatusCode == http.StatusOK {
+				if a, _ := resp.Request.Context().Value(chatAnswerKey{}).(*served.Record); a != nil {
+					ex.record(*a, resp.Header)
+				}
+			}
 			return nil
 		},
 		ErrorHandler: func(w http.ResponseWriter, r *http.Request, err error) {
@@ -88,6 +96,17 @@ func ChatRouter(o ChatOptions) http.Handler {
 }
 
 type chatUIDKey struct{}
+
+// chatAnswerKey carries the answer to remember (a *served.Record without the model yet) from serve to ModifyResponse.
+type chatAnswerKey struct{}
+
+// LibreChat's ids of the person, the conversation and the answer, as the endpoint DHBW sends them (librechat.yaml: {{LIBRECHAT_USER_ID}}, {{LIBRECHAT_BODY_CONVERSATIONID}}, {{LIBRECHAT_BODY_MESSAGEID}}, {{LIBRECHAT_BODY_PARENTMESSAGEID}}). In the agents path the message id is the answer's (responseMessageId), the parent id the question's.
+const (
+	hdrLCUser         = "X-Librechat-User-Id"
+	hdrLCConversation = "X-Librechat-Conversation-Id"
+	hdrLCMessage      = "X-Librechat-Message-Id"
+	hdrLCParent       = "X-Librechat-Parent-Message-Id"
+)
 
 type chatExchange struct {
 	o     ChatOptions
@@ -121,6 +140,8 @@ func (ex *chatExchange) serve(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// chatBody is the body of a chat completion (nil for other requests), for the answer to remember.
+	var chatBody []byte
 	if r.Method == http.MethodPost && r.URL.Path == "/v1/chat/completions" {
 		raw, err := io.ReadAll(io.LimitReader(r.Body, chatBodyLimit+1))
 		if err != nil || len(raw) > chatBodyLimit {
@@ -134,6 +155,7 @@ func (ex *chatExchange) serve(w http.ResponseWriter, r *http.Request) {
 				"oder „Hochladen für Dateisuche“ anhängen.")
 			return
 		}
+		chatBody = body
 		r.Body = io.NopCloser(bytes.NewReader(body))
 		r.ContentLength = int64(len(body))
 		r.Header.Set("Content-Length", strconv.Itoa(len(body)))
@@ -146,11 +168,68 @@ func (ex *chatExchange) serve(w http.ResponseWriter, r *http.Request) {
 		chatError(w, status, msg)
 		return
 	}
-	for _, h := range []string{"Authorization", "X-Librechat-User-Openid", "X-Librechat-User-Email"} {
+	answer := ex.answerOf(r, chatBody)
+	for _, h := range []string{"Authorization", "X-Librechat-User-Openid", "X-Librechat-User-Email", hdrLCUser, hdrLCConversation, hdrLCMessage, hdrLCParent} {
 		r.Header.Del(h)
 	}
 	r.Header.Set("Authorization", "Bearer "+key)
-	ex.proxy.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), chatUIDKey{}, p.UserID())))
+	ctx := context.WithValue(r.Context(), chatUIDKey{}, p.UserID())
+	if answer != nil {
+		ctx = context.WithValue(ctx, chatAnswerKey{}, answer)
+	}
+	ex.proxy.ServeHTTP(w, r.WithContext(ctx))
+}
+
+// answerOf is the answer to remember for a chat completion, or nil. Only streamed requests count: LibreChat streams the answers (and the steps of an agent before them, all under the answer's message id, so the last one wins), while titles and activity labels go without streaming (omitTitleOptions drops stream). Without the ids (an older librechat.yaml, a placeholder LibreChat could not fill) nothing is remembered.
+func (ex *chatExchange) answerOf(r *http.Request, body []byte) *served.Record {
+	if ex.o.Served == nil || body == nil {
+		return nil
+	}
+	var req struct {
+		Model  string `json:"model"`
+		Stream bool   `json:"stream"`
+	}
+	if json.Unmarshal(body, &req) != nil {
+		return nil
+	}
+	a := &served.Record{
+		User:         strings.TrimSpace(r.Header.Get(hdrLCUser)),
+		Conversation: strings.TrimSpace(r.Header.Get(hdrLCConversation)),
+		Message:      strings.TrimSpace(r.Header.Get(hdrLCMessage)),
+		Parent:       strings.TrimSpace(r.Header.Get(hdrLCParent)),
+		Alias:        req.Model,
+	}
+	ids := served.ValidID(a.User) && served.ValidID(a.Conversation) && served.ValidID(a.Message)
+	if !req.Stream || !ids {
+		// Without ids: for checking on a new LibreChat or configuration which of them arrive (no ids or contents in the log).
+		ex.o.Log.Infow("chat: request not recorded", "alias", req.Model, "stream", req.Stream, "user_id", served.ValidID(a.User),
+			"conversation_id", served.ValidID(a.Conversation), "message_id", served.ValidID(a.Message), "parent_message_id", served.ValidID(a.Parent))
+		return nil
+	}
+	if !served.ValidID(a.Parent) {
+		a.Parent = ""
+	}
+	return a
+}
+
+// record stores which model answered, from LiteLLM's headers: x-litellm-model-name is the deployment (litellm_params.model), x-litellm-model-group the group that answered — another one than asked for after a fallback, which x-litellm-attempted-fallbacks also tells. Stored in the background: the stream must not wait for the database.
+func (ex *chatExchange) record(a served.Record, h http.Header) {
+	a.Model = served.DisplayModel(h.Get("X-Litellm-Model-Name"))
+	a.Group = strings.TrimSpace(h.Get("X-Litellm-Model-Group"))
+	if a.Group == "" {
+		a.Group = a.Alias
+	}
+	n, _ := strconv.Atoi(h.Get("X-Litellm-Attempted-Fallbacks"))
+	a.Fallback = n > 0 || a.Group != a.Alias
+	a.At = time.Now().UTC()
+	ex.o.Log.Infow("chat: answer recorded", "alias", a.Alias, "group", a.Group, "model", a.Model, "fallback", a.Fallback)
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		if err := ex.o.Served.Put(ctx, a); err != nil {
+			ex.o.Log.Warnw("chat: answer not recorded", "error", err)
+		}
+	}()
 }
 
 // key returns the person's chat key, or a status and message for the chat.

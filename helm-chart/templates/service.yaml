@@ -14,5 +14,7 @@ spec:
     # one source the NetworkPolicy admits — see the README.
     - {name: chat, port: 8089, targetPort: chat}
     - {name: adminlogin, port: 8090, targetPort: adminlogin}
+    # The chat UI's side channel (which model answered), for an ingress path on LibreChat's host; checks LibreChat's own access tokens.
+    - {name: chatui, port: 8093, targetPort: chatui}
     # Prometheus metrics of the fleet, for the agent in the monitoring namespace (no ingress, no token).
     - {name: metrics, port: 8092, targetPort: metrics}

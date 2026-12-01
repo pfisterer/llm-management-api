@@ -95,6 +95,14 @@ For JupyterHub and the workspaces in the GPU cluster, reached only through the W
 | `POST/GET /gpu/kernels`, `GET/DELETE /gpu/kernels/{id}` (GPU kernels of "CPU + GPU-Kernel") | the server pod at the request's source address with its own hub token, its own kernels only |
 | `/v1/gpu/jobs…`, `PUT /v1/gpu/files`, `GET /v1/gpu/start-options` (see Batch jobs) | a workspace server pod with its own hub token, as its person, never with platform roles |
 
+## Chat UI side channel (`CHAT_UI_BIND`, default `:8093`)
+
+LibreChat never sees which deployment LiteLLM chose behind an alias; the chat exchange (`CHAT_BIND`) does: for every streamed chat completion that carries LibreChat's ids (`X-LibreChat-User-Id`, `X-LibreChat-Conversation-Id`, `X-LibreChat-Message-Id`, `X-LibreChat-Parent-Message-Id`, filled by LibreChat from `{{LIBRECHAT_USER_ID}}` and `{{LIBRECHAT_BODY_*}}`) it records alias, model group (`x-litellm-model-group`), served model (`x-litellm-model-name` without the provider prefix, never an address) and whether LiteLLM fell back. In LibreChat's agents path the message id is the answer's own id; titles and activity labels are not streamed and are not recorded, the steps of an agent before its answer are overwritten by the last one. The ids are removed before the request goes on to LiteLLM.
+
+| Method and path | Caller |
+|---|---|
+| `GET /dhbw-chat/api/served-models?conversation=<id>` (per answer of the conversation: `message_id`, `parent_message_id`, `alias`, `group`, `model`, `fallback`, `at`, `summary` from the model descriptions) | the DHBW bar injected into LibreChat, through an ingress path on LibreChat's host, with LibreChat's own access token (`LIBRECHAT_JWT_SECRET`); only the token user's own records |
+
 ## Metrics (listener `METRICS_BIND`, default `:8092`)
 
 `GET /metrics` in the Prometheus text format (written by hand with golib's `promtext`, no client library), for the Prometheus agent of the AI cluster; no token, so no ingress points at it and the NetworkPolicy admits only the monitoring namespace on the port.
@@ -200,6 +208,9 @@ Never stored: the person's identity — only the HMAC-SHA256 pseudonym under `RE
 | `ADMIN_UI_URL` | LiteLLM admin UI autologin link, returned by `/v1/me` to admins only |
 | `CHAT_BIND` | chat exchange for LibreChat (`/v1/*` with `X-LibreChat-User-*` headers), default `:8089`; NetworkPolicy: LibreChat only |
 | `CHAT_EXCHANGE_TOKEN` | shared secret LibreChat sends to the chat exchange as its API key (`Authorization: Bearer`); empty = the exchange refuses every request |
+| `CHAT_UI_BIND` | the chat UI's side channel, default `:8093`: `GET /dhbw-chat/api/served-models?conversation=<id>` tells the DHBW bar in LibreChat which model answered each answer of the person's own conversation (alias, model group, served model, fallback, the model's summary); meant for an ingress path on LibreChat's host |
+| `LIBRECHAT_JWT_SECRET` | LibreChat's `JWT_SECRET`: the side channel accepts LibreChat's own access tokens (HS256, `exp` required, no `scope`) and answers only with the records of the token's user id; empty = it refuses every request |
+| `CHAT_SERVED_RETENTION_DAYS` | how long the chat exchange keeps per person, conversation and answer which model answered (table `chat_served_models`, no content), default 30 |
 | `ADMIN_LOGIN_BIND` | LiteLLM UI autologin (`/`, `/autologin`), default `:8090`; only behind the admin host's forward-auth, role admin |
 | `MACHINE_BIND` | machine API, default `:8087` |
 | `METRICS_BIND` | Prometheus metrics (`/metrics`: fleet, workspaces, LLM keys), default `:8092`, empty = off; NetworkPolicy: monitoring namespace only |

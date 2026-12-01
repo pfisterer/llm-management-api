@@ -32,6 +32,7 @@ import (
 	"github.com/pfisterer/llm-management-api/internal/llm/keys"
 	"github.com/pfisterer/llm-management-api/internal/llm/litellm"
 	"github.com/pfisterer/llm-management-api/internal/llm/modeldesc"
+	"github.com/pfisterer/llm-management-api/internal/llm/served"
 	"github.com/pfisterer/llm-management-api/internal/llm/usageprofiles"
 	"github.com/pfisterer/llm-management-api/internal/platform/background"
 	"github.com/pfisterer/llm-management-api/internal/platform/oci"
@@ -89,6 +90,7 @@ type allStores struct {
 	research research.Store
 	jobs     gpu.JobStore
 	descs    modeldesc.Store
+	served   served.Store
 	// db is the connection, for the readiness check; nil in memory.
 	db *gorm.DB
 }
@@ -96,7 +98,7 @@ type allStores struct {
 // stores opens the fleet, classification, GPU, usage and project stores on one connection. It waits up to dbWait for Postgres: since the NetworkPolicies a new pod is let through only a moment after it starts. Creating or migrating a table is fatal; the rest of the startup is not (background.Step).
 func stores(ctx context.Context, cfg Config, log *zap.SugaredLogger) (allStores, error) {
 	if cfg.DBType == "memory" {
-		return allStores{fleet.NewMemoryStore(), classify.NewMemoryStore(), gpu.NewMemoryStore(), usage.NewMemoryStore(), workspace.NewMemoryStore(), workspace.NewMemoryCredentials(), gpu.NewMemoryFleetStore(), gpu.NewMemoryModelStore(), token.NewService(webserver.APITokenPrefix, token.NewMemoryStore()), research.NewMemoryStore(), gpu.NewMemoryJobStore(), modeldesc.NewMemoryStore(), nil}, nil
+		return allStores{fleet.NewMemoryStore(), classify.NewMemoryStore(), gpu.NewMemoryStore(), usage.NewMemoryStore(), workspace.NewMemoryStore(), workspace.NewMemoryCredentials(), gpu.NewMemoryFleetStore(), gpu.NewMemoryModelStore(), token.NewService(webserver.APITokenPrefix, token.NewMemoryStore()), research.NewMemoryStore(), gpu.NewMemoryJobStore(), modeldesc.NewMemoryStore(), served.NewMemoryStore(), nil}, nil
 	}
 	if cfg.DBType != "postgres" {
 		return allStores{}, fmt.Errorf("unsupported DB_TYPE %q", cfg.DBType)
@@ -168,7 +170,12 @@ func stores(ctx context.Context, cfg Config, log *zap.SugaredLogger) (allStores,
 	if err != nil {
 		return allStores{}, err
 	}
-	return allStores{fs, cs, gs, us, ws, wc, gf, gm, ts, rs, js, ds, db}, nil
+	// Which model answered in the chat UI (chat_served_models).
+	ss, err := served.NewGormStore(db)
+	if err != nil {
+		return allStores{}, err
+	}
+	return allStores{fs, cs, gs, us, ws, wc, gf, gm, ts, rs, js, ds, ss, db}, nil
 }
 
 // dbWait is how long the service waits for Postgres and the OIDC provider at startup before it gives up (decided 10.11.2026).
@@ -522,7 +529,10 @@ func run(cfg Config, log *zap.SugaredLogger) error {
 		{Addr: cfg.MachineBind, Handler: webserver.MachineRouter(fleetSvc, classifier, log, cfg.DevMode), ReadHeaderTimeout: 10 * time.Second},
 		// Chat exchange for LibreChat: takes identity headers from callers with the shared token (CHAT_EXCHANGE_TOKEN), and NetworkPolicy admits LibreChat only. No write timeout — a streamed answer of a large model can take minutes.
 		{Addr: cfg.ChatBind, Handler: webserver.ChatRouter(webserver.ChatOptions{Access: accessSvc, Keys: keySvc, Quota: quota,
-			Gateway: cfg.LiteLLMGatewayURL, MasterKey: cfg.LiteLLMMasterKey, Token: cfg.ChatExchangeToken, Log: log}), ReadHeaderTimeout: 10 * time.Second},
+			Gateway: cfg.LiteLLMGatewayURL, MasterKey: cfg.LiteLLMMasterKey, Token: cfg.ChatExchangeToken, Served: st.served, Log: log}), ReadHeaderTimeout: 10 * time.Second},
+		// The chat UI's side channel: the DHBW bar in LibreChat asks which model answered (ingress path /dhbw-chat/api/ on LibreChat's host), with LibreChat's own access token.
+		{Addr: cfg.ChatUIBind, Handler: webserver.ChatUIRouter(webserver.ChatUIOptions{Served: st.served, JWTSecret: cfg.LibreChatJWTSecret, Descriptions: st.descs, Log: log}),
+			ReadHeaderTimeout: 10 * time.Second, WriteTimeout: 30 * time.Second},
 		// LiteLLM UI autologin, behind the admin host's forward-auth.
 		{Addr: cfg.AdminLoginBind, Handler: webserver.AdminLoginRouter(webserver.AdminLoginOptions{Access: accessSvc,
 			LiteLLMURL: cfg.LiteLLMURL, Username: cfg.LiteLLMUIUsername, Password: cfg.LiteLLMUIPassword, Log: log}), ReadHeaderTimeout: 10 * time.Second},
@@ -551,6 +561,15 @@ func run(cfg Config, log *zap.SugaredLogger) error {
 	if budgets != nil {
 		budgets.Start(ctx)
 	}
+	// Who got which model in the chat UI is kept for CHAT_SERVED_RETENTION_DAYS only.
+	background.Every(ctx, log, "chat_served_purge", 6*time.Hour, true, func(ctx context.Context) {
+		n, err := st.served.Purge(ctx, time.Now().AddDate(0, 0, -max(cfg.ChatServedRetentionDays, 1)))
+		if err != nil {
+			log.Warnw("chat served models not purged", "error", err)
+		} else if n > 0 {
+			log.Infow("chat served models purged", "rows", n)
+		}
+	})
 	if profiles != nil {
 		background.Every(ctx, log, "usage_profiles", time.Duration(cfg.UsageProfileIntervalHours)*time.Hour, true, func(ctx context.Context) {
 			began := time.Now()

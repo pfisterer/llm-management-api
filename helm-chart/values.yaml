@@ -44,6 +44,12 @@ secrets:
   treeApiToken: ""
   # Token LibreChat sends to the chat exchange (:8089) as its API key; empty = the exchange refuses every request.
   chatExchangeToken: ""
+  # LibreChat's JWT_SECRET: the chat UI's side channel (:8093, /dhbw-chat/api/) checks LibreChat's access tokens with it; empty = the side channel refuses every request.
+  libreChatJwtSecret: ""
+
+# The chat UI's side channel (:8093): the chat exchange records per person, conversation and answer which model answered (table chat_served_models), kept retentionDays days.
+chatUi:
+  retentionDays: 30
 
 config:
   # The ID token the self-service BFF forwards: issuer of the realm, audience =
