@@ -57,6 +57,8 @@ type Config struct {
 	ChatUIBind              string
 	LibreChatJWTSecret      string
 	ChatServedRetentionDays int
+	// ChatModelSourcesJSON is the maintained table served model -> Hugging Face repository for the bar's links (CHAT_MODEL_SOURCES, JSON object).
+	ChatModelSourcesJSON string
 
 	FleetJSON, WireGuardJSON                        string
 	MachineBind                                     string
@@ -168,6 +170,7 @@ func LoadConfig() (Config, error) {
 		ChatUIBind:              envconf.String("CHAT_UI_BIND", ":8093"),
 		LibreChatJWTSecret:      envconf.String("LIBRECHAT_JWT_SECRET", ""),
 		ChatServedRetentionDays: envconf.Int("CHAT_SERVED_RETENTION_DAYS", 30),
+		ChatModelSourcesJSON:    envconf.String("CHAT_MODEL_SOURCES", "{}"),
 		AdminLoginBind:          envconf.String("ADMIN_LOGIN_BIND", ":8090"),
 		LiteLLMMasterKey:        envconf.String("LITELLM_MASTER_KEY", ""),
 		MaxKeysPerUser:          envconf.Int("MAX_KEYS_PER_USER", 5),

@@ -16,6 +16,7 @@ import (
 	"github.com/pfisterer/cloud-self-service-golib/authn"
 	"github.com/pfisterer/llm-management-api/internal/access"
 	"github.com/pfisterer/llm-management-api/internal/llm/keys"
+	"github.com/pfisterer/llm-management-api/internal/llm/litellm"
 	"github.com/pfisterer/llm-management-api/internal/llm/served"
 	"github.com/pfisterer/llm-management-api/internal/platform/ttlcache"
 	"go.uber.org/zap"
@@ -34,6 +35,8 @@ type ChatOptions struct {
 	Token string
 	// Served remembers which model answered (x-litellm-model-name) per person, conversation and answer, for the chat UI's bar (ChatUIRouter); nil = nothing is remembered.
 	Served served.Store
+	// Deployments, optional, gives the answering deployment's context (model_info.max_input_tokens/max_output_tokens, found by x-litellm-model-id) to the record.
+	Deployments DeploymentSource
 	Log    *zap.SugaredLogger
 }
 
@@ -56,7 +59,8 @@ func ChatRouter(o ChatOptions) http.Handler {
 	if err != nil || target.Host == "" {
 		panic("chat exchange: invalid gateway URL " + o.Gateway)
 	}
-	ex := &chatExchange{o: o, ok: ttlcache.NewMap[string, string](ttlcache.Options{TTL: chatKeyTTL})}
+	ex := &chatExchange{o: o, ok: ttlcache.NewMap[string, string](ttlcache.Options{TTL: chatKeyTTL}),
+		deps: ttlcache.NewMap[string, []litellm.Deployment](ttlcache.Options{TTL: chatDeploymentsTTL})}
 	ex.proxy = &httputil.ReverseProxy{
 		Rewrite: func(r *httputil.ProxyRequest) {
 			r.SetURL(target)
@@ -116,6 +120,51 @@ type chatExchange struct {
 	// Two requests of one person at once: only one creates the key, or the
 	// second fails on the key the first has just taken.
 	group singleflight.Group
+	// deps caches LiteLLM's deployment list (one entry) for the context of the answering deployment.
+	deps *ttlcache.Map[string, []litellm.Deployment]
+}
+
+// DeploymentSource is LiteLLM's /model/info (litellm.Client.ModelInfo).
+type DeploymentSource interface {
+	ModelInfo(ctx context.Context) ([]litellm.Deployment, error)
+}
+
+// chatDeploymentsTTL: the discovery job changes deployments every few minutes at most.
+const chatDeploymentsTTL = 2 * time.Minute
+
+// contextOf is the context of the deployment that answered: by its id (x-litellm-model-id = model_info.id); without the id, or when it is gone, the smallest context of the deployments in the group with the same served model. 0, 0 = unknown.
+func (ex *chatExchange) contextOf(ctx context.Context, id, group, model string) (int, int) {
+	if ex.o.Deployments == nil {
+		return 0, 0
+	}
+	deps, ok := ex.deps.Get("all")
+	if !ok {
+		v, err, _ := ex.group.Do("\x00deployments", func() (any, error) { return ex.o.Deployments.ModelInfo(ctx) })
+		if err != nil {
+			ex.o.Log.Warnw("chat: deployments not read", "error", err)
+			return 0, 0
+		}
+		deps = v.([]litellm.Deployment)
+		ex.deps.Set("all", deps)
+	}
+	in, out := 0, 0
+	for _, d := range deps {
+		if id != "" && d.Info.ID == id {
+			return int(d.Info.MaxInputTokens), int(d.Info.MaxOutputTokens)
+		}
+	}
+	for _, d := range deps {
+		if d.ModelName != group || served.DisplayModel(d.Params.Model) != model || model == "" {
+			continue
+		}
+		if i := int(d.Info.MaxInputTokens); i > 0 && (in == 0 || i < in) {
+			in = i
+		}
+		if o := int(d.Info.MaxOutputTokens); o > 0 && (out == 0 || o < out) {
+			out = o
+		}
+	}
+	return in, out
 }
 
 func (ex *chatExchange) forget(uid string) {
@@ -222,10 +271,12 @@ func (ex *chatExchange) record(a served.Record, h http.Header) {
 	n, _ := strconv.Atoi(h.Get("X-Litellm-Attempted-Fallbacks"))
 	a.Fallback = n > 0 || a.Group != a.Alias
 	a.At = time.Now().UTC()
+	id := strings.TrimSpace(h.Get("X-Litellm-Model-Id"))
 	ex.o.Log.Infow("chat: answer recorded", "alias", a.Alias, "group", a.Group, "model", a.Model, "fallback", a.Fallback)
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
+		a.MaxInputTokens, a.MaxOutputTokens = ex.contextOf(ctx, id, a.Group, a.Model)
 		if err := ex.o.Served.Put(ctx, a); err != nil {
 			ex.o.Log.Warnw("chat: answer not recorded", "error", err)
 		}

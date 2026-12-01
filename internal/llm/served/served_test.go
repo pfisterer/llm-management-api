@@ -100,3 +100,21 @@ func storeContract(t *testing.T, s Store) {
 		t.Errorf("after purge: %+v", got)
 	}
 }
+
+func TestHuggingFaceURL(t *testing.T) {
+	for in, want := range map[string]string{
+		"Qwen/Qwen3.6-35B-A3B":          "https://huggingface.co/Qwen/Qwen3.6-35B-A3B",
+		" google/gemma-4-31B-it ":       "https://huggingface.co/google/gemma-4-31B-it",
+		"Qwen":                          "",
+		"Qwen/../etc":                   "",
+		"https://huggingface.co/Qwen/x": "",
+		"Qwen/x/y":                      "",
+		"Qwen/x?y=1":                    "",
+		"10.0.0.1:8000/v1":              "",
+		"<script>/x":                    "",
+	} {
+		if got := HuggingFaceURL(in); got != want {
+			t.Errorf("HuggingFaceURL(%q) = %q, want %q", in, got, want)
+		}
+	}
+}

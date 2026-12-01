@@ -50,6 +50,8 @@ secrets:
 # The chat UI's side channel (:8093): the chat exchange records per person, conversation and answer which model answered (table chat_served_models), kept retentionDays days.
 chatUi:
   retentionDays: 30
+  # Maintained table served model name -> Hugging Face repository, e.g. {"qwen2.5:0.5b": "Qwen/Qwen2.5-0.5B-Instruct"}: the bar links the answering model's page; a model without an entry gets no link.
+  modelSources: {}
 
 config:
   # The ID token the self-service BFF forwards: issuer of the realm, audience =

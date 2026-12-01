@@ -129,6 +129,7 @@ spec:
             - name: LIBRECHAT_JWT_SECRET
               valueFrom: {secretKeyRef: {name: {{ $secret }}, key: librechat-jwt-secret, optional: true}}
             - {name: CHAT_SERVED_RETENTION_DAYS, value: {{ .Values.chatUi.retentionDays | default 30 | int64 | quote }}}
+            - {name: CHAT_MODEL_SOURCES, value: {{ .Values.chatUi.modelSources | default dict | toJson | quote }}}
             - {name: ADMIN_LOGIN_BIND, value: ":8090"}
             - {name: LITELLM_GATEWAY_URL, value: {{ required "config.litellmGatewayUrl is required" .Values.config.litellmGatewayUrl | quote }}}
             - {name: LITELLM_UI_USERNAME, value: {{ .Values.config.litellmUiUsername | quote }}}

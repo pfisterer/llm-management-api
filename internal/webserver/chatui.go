@@ -22,8 +22,10 @@ type ChatUIOptions struct {
 	Served served.Store
 	// JWTSecret is LibreChat's JWT_SECRET: the bar sends LibreChat's own access token, which is checked with it (HS256). Empty = every request is refused.
 	JWTSecret string
-	// Descriptions, optional, adds the served model's summary (the model descriptions admins keep).
+	// Descriptions, optional, adds the served model's summary, parameters, quantisation and licence (the model descriptions admins keep).
 	Descriptions modeldesc.Store
+	// Sources is the maintained table served model -> Hugging Face repository (CHAT_MODEL_SOURCES, from the inventory); a model without an entry gets no link, unless its description's source URL is a Hugging Face page.
+	Sources map[string]string
 	Log          *zap.SugaredLogger
 	// now is for tests.
 	now func() time.Time
@@ -68,7 +70,13 @@ func ChatUIRouter(o ChatUIOptions) http.Handler {
 		}
 		type answer struct {
 			served.Record
-			Summary string `json:"summary,omitempty"`
+			Summary      string `json:"summary,omitempty"`
+			Parameters   string `json:"parameters,omitempty"`
+			Quantisation string `json:"quantisation,omitempty"`
+			License      string `json:"license,omitempty"`
+			// HuggingFace is the model's page there, HuggingFaceRepo its name ("Qwen/Qwen3.6-35B-A3B").
+			HuggingFace     string `json:"huggingface_url,omitempty"`
+			HuggingFaceRepo string `json:"huggingface_repo,omitempty"`
 		}
 		out := struct {
 			Conversation string   `json:"conversation_id"`
@@ -81,7 +89,14 @@ func ChatUIRouter(o ChatUIOptions) http.Handler {
 			}
 		}
 		for _, rec := range list {
-			out.Answers = append(out.Answers, answer{Record: rec, Summary: descs[rec.Model].Summary})
+			d := descs[rec.Model]
+			a := answer{Record: rec, Summary: d.Summary, Parameters: d.Parameters, Quantisation: d.Quantisation, License: d.License}
+			if repo := o.Sources[rec.Model]; served.HuggingFaceURL(repo) != "" {
+				a.HuggingFace, a.HuggingFaceRepo = served.HuggingFaceURL(repo), repo
+			} else if repo, ok := strings.CutPrefix(d.SourceURL, "https://huggingface.co/"); ok && served.HuggingFaceURL(repo) != "" {
+				a.HuggingFace, a.HuggingFaceRepo = served.HuggingFaceURL(repo), repo
+			}
+			out.Answers = append(out.Answers, a)
 		}
 		w.Header().Set("Content-Type", "application/json; charset=utf-8")
 		_ = json.NewEncoder(w).Encode(out)

@@ -506,6 +506,11 @@ func run(cfg Config, log *zap.SugaredLogger) error {
 		},
 		Log: log,
 	})
+	// The bar's links to the models' pages: a broken table is fatal like ALIASES, not silently linkless.
+	modelSources := map[string]string{}
+	if err := json.Unmarshal([]byte(cfg.ChatModelSourcesJSON), &modelSources); err != nil {
+		return fmt.Errorf("CHAT_MODEL_SOURCES: %w", err)
+	}
 	var aliases map[string]classify.AliasDef
 	var thresholds classify.Thresholds
 	if err := json.Unmarshal([]byte(cfg.AliasesJSON), &aliases); err != nil {
@@ -529,9 +534,9 @@ func run(cfg Config, log *zap.SugaredLogger) error {
 		{Addr: cfg.MachineBind, Handler: webserver.MachineRouter(fleetSvc, classifier, log, cfg.DevMode), ReadHeaderTimeout: 10 * time.Second},
 		// Chat exchange for LibreChat: takes identity headers from callers with the shared token (CHAT_EXCHANGE_TOKEN), and NetworkPolicy admits LibreChat only. No write timeout — a streamed answer of a large model can take minutes.
 		{Addr: cfg.ChatBind, Handler: webserver.ChatRouter(webserver.ChatOptions{Access: accessSvc, Keys: keySvc, Quota: quota,
-			Gateway: cfg.LiteLLMGatewayURL, MasterKey: cfg.LiteLLMMasterKey, Token: cfg.ChatExchangeToken, Served: st.served, Log: log}), ReadHeaderTimeout: 10 * time.Second},
+			Gateway: cfg.LiteLLMGatewayURL, MasterKey: cfg.LiteLLMMasterKey, Token: cfg.ChatExchangeToken, Served: st.served, Deployments: lite, Log: log}), ReadHeaderTimeout: 10 * time.Second},
 		// The chat UI's side channel: the DHBW bar in LibreChat asks which model answered (ingress path /dhbw-chat/api/ on LibreChat's host), with LibreChat's own access token.
-		{Addr: cfg.ChatUIBind, Handler: webserver.ChatUIRouter(webserver.ChatUIOptions{Served: st.served, JWTSecret: cfg.LibreChatJWTSecret, Descriptions: st.descs, Log: log}),
+		{Addr: cfg.ChatUIBind, Handler: webserver.ChatUIRouter(webserver.ChatUIOptions{Served: st.served, JWTSecret: cfg.LibreChatJWTSecret, Descriptions: st.descs, Sources: modelSources, Log: log}),
 			ReadHeaderTimeout: 10 * time.Second, WriteTimeout: 30 * time.Second},
 		// LiteLLM UI autologin, behind the admin host's forward-auth.
 		{Addr: cfg.AdminLoginBind, Handler: webserver.AdminLoginRouter(webserver.AdminLoginOptions{Access: accessSvc,

@@ -27,8 +27,11 @@ type Record struct {
 	// Model is the served model, in the form of the model descriptions (litellm_params.model without the provider prefix).
 	Model string `json:"model" gorm:"size:200"`
 	// Fallback: LiteLLM reported attempted fallbacks (x-litellm-attempted-fallbacks > 0) or answered from another group than asked.
-	Fallback bool      `json:"fallback"`
-	At       time.Time `json:"at" gorm:"index"`
+	Fallback bool `json:"fallback"`
+	// MaxInputTokens and MaxOutputTokens are the context of the deployment that answered (LiteLLM's model_info, set by the discovery job from the machine's or replica's context; a Mac often has less than the GPU backends), 0 = unknown.
+	MaxInputTokens  int       `json:"max_input_tokens"`
+	MaxOutputTokens int       `json:"max_output_tokens"`
+	At              time.Time `json:"at" gorm:"index"`
 }
 
 func (Record) TableName() string { return "chat_served_models" }
@@ -142,4 +145,15 @@ func (s *GormStore) List(ctx context.Context, user, conversation string, limit i
 func (s *GormStore) Purge(ctx context.Context, before time.Time) (int64, error) {
 	res := s.db.WithContext(ctx).Where("at < ?", before).Delete(&Record{})
 	return res.RowsAffected, res.Error
+}
+
+var repoPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,95}/[A-Za-z0-9][A-Za-z0-9._-]{0,95}$`)
+
+// HuggingFaceURL is the page of a Hugging Face repository ("Qwen/Qwen3.6-35B-A3B"), "" for anything that is not one.
+func HuggingFaceURL(repo string) string {
+	repo = strings.TrimSpace(repo)
+	if !repoPattern.MatchString(repo) || strings.Contains(repo, "..") {
+		return ""
+	}
+	return "https://huggingface.co/" + repo
 }
