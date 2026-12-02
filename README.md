@@ -183,7 +183,7 @@ Never stored: the person's identity — only the HMAC-SHA256 pseudonym under `RE
 | `API_BIND` | listen address, default `:8086` |
 | `OIDC_ISSUER_URL`, `OIDC_CLIENT_ID`, `OIDC_JWKS_URL` | token verification (issuer and client id required in production) |
 | `ROLE_PROVIDER_TYPE` | `http` (default, required in production) or `mock` |
-| `ROLE_PROVIDER_URL`, `ROLE_PROVIDER_TOKEN` | role-provider base URL (without `/v1`) and read token, required for `http` |
+| `ROLE_PROVIDER_URL`, `ROLE_PROVIDER_TOKEN` | role-provider base URL (without `/v1`) and token, required for `http`: a resolve token of the role-provider (`API_RESOLVE_TOKENS`), which opens only the resolve routes; this service calls only `GET /v1/users/{email}/tokens` |
 | `ROLE_PROVIDER_TIMEOUT_SECONDS` | time limit of a role-provider request, default 5 |
 | `DB_TYPE`, `DB_CONNECTION_STRING` | `memory` (default) or `postgres` (required in production, with the connection string) |
 | `ADMIN_TOKENS`, `FLEET_ADMIN_TOKENS` | comma-separated role-provider tokens (`user:<email>`, `group:<id>`) whose holders are admins (fleet-admins too) and fleet-admins |
