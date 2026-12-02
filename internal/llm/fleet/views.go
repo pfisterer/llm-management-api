@@ -102,6 +102,10 @@ func (s *Service) Sites(ctx context.Context) ([]Site, error) {
 			a := s.cfg.assignment(prof, p.Serial, p.ModelOverride)
 			site.Context = a.Context
 			strata = IsStrata(a.Model) && p.Transport != "direct"
+			// A changed context reaches the machine only at its next enrolment (up to an hour later): until then it runs with the one it reported. The smaller of both counts, so a raised context waits for the machine and a lowered one applies at once. Strata names its own context (meta.n_ctx).
+			if !strata && p.RunningContext > 0 && p.RunningContext < site.Context {
+				site.Context = p.RunningContext
+			}
 		}
 		if p.Transport == "direct" {
 			site.Transport, site.APIBase, site.APIKey = "direct", p.APIBase, p.APIKey

@@ -285,6 +285,12 @@ func (s *Service) Enroll(ctx context.Context, req EnrollRequest) (EnrollResponse
 		if port := req.int("port"); port > 0 && port < 65536 {
 			mine.Port = port
 		}
+		// The context the machine's Ollama runs with. Only a script that knows the field sends it (0 = unknown, e.g. under Strata); an older one leaves the stored value alone.
+		if _, ok := req["context"]; ok {
+			if n := req.int("context"); n >= 0 && n <= 1<<21 {
+				mine.RunningContext = n
+			}
+		}
 		// What the machine really serves. An empty list overwrites nothing: a
 		// stopped service cannot be asked, and "nothing" would be the wrong answer.
 		if raw, ok := req["models"].([]any); ok {

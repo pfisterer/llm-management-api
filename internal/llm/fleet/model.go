@@ -35,6 +35,8 @@ type Peer struct {
 	Contact   string `json:"contact"`
 	RAMMb     int    `json:"ramMb"`
 	Port      int    `json:"port,omitempty"`
+	// RunningContext is the context the machine's Ollama runs with, as the machine last reported it (newer enrolment scripts read it from Ollama's launchd plist); 0 = not reported. Sites takes the smaller of this and the assignment, so LiteLLM never allows a longer prompt than Ollama takes while a changed context has not reached the machine yet.
+	RunningContext int `json:"runningContext,omitempty" gorm:"column:running_context"`
 
 	// What the machine reports to serve, space-separated (models never contain spaces).
 	ModelsList string `json:"-" gorm:"column:models"`

@@ -247,6 +247,50 @@ func TestSiteContextOverride(t *testing.T) {
 	}
 }
 
+// The context the machine reports to run with caps the assigned one: a raised context waits until the machine runs it, a lowered one applies at once, and a script that does not send the field leaves the stored value alone.
+func TestSiteRunningContext(t *testing.T) {
+	ctx := context.Background()
+	big := 65536
+	svc, _, _ := testService(t, func(c *Config) { c.Overrides["SERIAL0001"] = Override{Context: &big} })
+	req := mac("SERIAL0001", key1, "xl", 49152)
+	req["context"] = 32768.0
+	join(t, svc, req)
+	siteContext := func() int {
+		sites, _ := svc.Sites(ctx)
+		for _, s := range sites {
+			if s.Name == "xl" {
+				return s.Context
+			}
+		}
+		return -1
+	}
+	if got := siteContext(); got != 32768 {
+		t.Fatalf("raised context before the machine runs it: %d", got)
+	}
+	req["context"] = 65536.0
+	_, _ = svc.Enroll(ctx, req)
+	if got := siteContext(); got != 65536 {
+		t.Fatalf("after the machine reports it: %d", got)
+	}
+	req["context"] = 131072.0
+	_, _ = svc.Enroll(ctx, req)
+	if got := siteContext(); got != 65536 {
+		t.Fatalf("lowered assignment must apply at once: %d", got)
+	}
+	req["context"] = 32768.0
+	_, _ = svc.Enroll(ctx, req)
+	delete(req, "context")
+	_, _ = svc.Enroll(ctx, req)
+	if got := siteContext(); got != 32768 {
+		t.Fatalf("older script must keep the stored value: %d", got)
+	}
+	req["context"] = 0.0
+	_, _ = svc.Enroll(ctx, req)
+	if got := siteContext(); got != 65536 {
+		t.Fatalf("unknown running context falls back to the assignment: %d", got)
+	}
+}
+
 func TestExtraSites(t *testing.T) {
 	ctx := context.Background()
 	svc, _, _ := testService(t, nil)
