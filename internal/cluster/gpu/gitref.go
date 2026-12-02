@@ -132,4 +132,4 @@ func (g gitRefs) resolve(ref string) (commit, branch string, err error) {
 	return "", "", msg.Errorf("%w: %s", "%w: %s", ErrRefNotFound, ref)
 }
 
-func newGitClient() *http.Client { return httpx.WithRetry(&http.Client{Timeout: 30 * time.Second}) }
+func newGitClient() *http.Client { return httpx.NewClient(30 * time.Second) }

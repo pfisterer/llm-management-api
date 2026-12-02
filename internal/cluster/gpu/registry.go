@@ -24,7 +24,7 @@ type registry struct {
 }
 
 func newRegistry(host string) *registry {
-	return &registry{host: host, builder: ttlcache.Value[string]{TTL: 5 * time.Minute}, harbor: &oci.Harbor{Client: &oci.Client{HTTP: httpx.RetryingClient(15 * time.Second)}, Host: host}}
+	return &registry{host: host, builder: ttlcache.Value[string]{TTL: 5 * time.Minute}, harbor: &oci.Harbor{Client: &oci.Client{HTTP: httpx.NewClient(15 * time.Second)}, Host: host}}
 }
 
 // withPrivate reads the private project with its pull robot.

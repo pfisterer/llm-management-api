@@ -304,7 +304,7 @@ func run(cfg Config, log *zap.SugaredLogger) error {
 		_ = background.Step(log, "load_storage", wsSvc.LoadStorage(context.Background()))
 		wsSvc.SetUsage(st.usage)
 		// Finished project images are checked in their registry, anonymously like a node pulls them; images from Git are built by the GPU part.
-		ociClient := &oci.Client{HTTP: httpx.RetryingClient(30 * time.Second)}
+		ociClient := &oci.Client{HTTP: httpx.NewClient(30 * time.Second)}
 		wsSvc.SetImageInspector(func(ctx context.Context, image string, auth *workspace.Basic) (workspace.RegistryImage, error) {
 			var a *oci.Auth
 			if auth != nil {
@@ -660,7 +660,7 @@ func run(cfg Config, log *zap.SugaredLogger) error {
 		// Images of environments that are gone, deleted from Harbor's project envs: one sweep against the environments and projects, which covers every way an environment goes; a failed delete is tried again at the next pass.
 		if cfg.ImageCleanup.Enabled && cfg.GPU.Registry != "" {
 			ic := cfg.ImageCleanup
-			harbor := &oci.Harbor{Client: &oci.Client{HTTP: httpx.RetryingClient(60 * time.Second)}, Host: cfg.GPU.Registry}
+			harbor := &oci.Harbor{Client: &oci.Client{HTTP: httpx.NewClient(60 * time.Second)}, Host: cfg.GPU.Registry}
 			if cfg.HarborCleanupUser != "" {
 				harbor.Auth = &oci.Auth{Username: cfg.HarborCleanupUser, Password: cfg.HarborCleanupToken}
 			} else if !ic.DryRun {
