@@ -111,13 +111,15 @@ func stores(ctx context.Context, cfg Config, log *zap.SugaredLogger) (allStores,
 		db, err = gorm.Open(postgres.Open(cfg.DBConnectionString), &gorm.Config{
 			// Maps unique-constraint violations to gorm.ErrDuplicatedKey (-> 409).
 			TranslateError: true,
-			Logger:         gormlogger.Default.LogMode(gormlogger.Warn),
+			// Discarded during the attempts: GORM logs a failed gorm.Open as an error ("failed to initialize database") before the retry above logs its own info line. Once connected, GORM logs warnings again (below).
+			Logger: gormlogger.Discard,
 		})
 		return err
 	})
 	if err != nil {
 		return allStores{}, fmt.Errorf("postgres: %w", err)
 	}
+	db.Logger = gormlogger.Default.LogMode(gormlogger.Warn)
 	fs, err := fleet.NewGormStore(db)
 	if err != nil {
 		return allStores{}, err
