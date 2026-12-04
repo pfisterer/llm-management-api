@@ -12,6 +12,7 @@ import (
 	"github.com/joho/godotenv"
 	"github.com/pfisterer/cloud-self-service-golib/envconf"
 	"github.com/pfisterer/llm-management-api/internal/cluster/gpu"
+	"github.com/pfisterer/llm-management-api/internal/webserver"
 )
 
 type Config struct {
@@ -96,6 +97,8 @@ type Config struct {
 	// Budget tree (docs/bauplan.md, Stufe 8): its token for /v1/tree (empty = off) and where people get a project. The LLM tokens, rate limits and extra models come from the tree's projects, one pool (a LiteLLM team) per project.
 	TreeToken      string
 	SelfServiceURL string
+	// Apps are the server-side applications that fetch their LLM key with their own token (APP_KEYS, see webserver.ParseApps); none = off.
+	Apps map[string]webserver.AppConfig
 	// Requests and tokens per minute of a project for which the tree sets none, and the model groups every project may use.
 	LLMDefaultRPM int
 	LLMDefaultTPM int
@@ -246,6 +249,11 @@ func LoadConfig() (Config, error) {
 	cfg.GPUHubToken = envconf.String("GPU_HUB_TOKEN", "")
 	cfg.GroupDirsRemove = envconf.Bool("WORKSPACE_GROUP_DIRS_REMOVE", false)
 	cfg.TreeToken = envconf.String("TREE_API_TOKEN", "")
+	apps, err := webserver.ParseApps(envconf.String("APP_KEYS", ""))
+	if err != nil {
+		return Config{}, err
+	}
+	cfg.Apps = apps
 	cfg.UsageProfilesEnabled = envconf.Bool("USAGE_PROFILES_ENABLED", false)
 	cfg.UsageProfileDBConnection = envconf.String("USAGE_PROFILES_DB_CONNECTION_STRING", "")
 	cfg.UsageProfileQueryTimeout = time.Duration(max(envconf.Int("USAGE_PROFILES_QUERY_TIMEOUT_SECONDS", 600), 1)) * time.Second

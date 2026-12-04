@@ -375,6 +375,15 @@ func (s *Service) LLMPools(ctx context.Context) ([]LLMPool, error) {
 	return out, nil
 }
 
+// LLMPoolOfNode is the pool of the tree node's project (0 tokens once it ended or when it has none), for an app's key (POST /v1/apps/{app}/key); false when no project here belongs to the node.
+func (s *Service) LLMPoolOfNode(ctx context.Context, node string) (LLMPool, bool, error) {
+	p, found, err := s.byNode(ctx, node)
+	if err != nil || !found {
+		return LLMPool{}, false, err
+	}
+	return s.poolOf(p), true, nil
+}
+
 // LLMPoolsFor lists the pools a person may draw from: active projects with LLM tokens they belong to, directly or through a group, sorted by name and then slug.
 func (s *Service) LLMPoolsFor(ctx context.Context, tokens []string) ([]LLMPool, error) {
 	list, err := s.store.List(ctx)

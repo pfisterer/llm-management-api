@@ -113,6 +113,8 @@ spec:
             - {name: SELF_SERVICE_URL, value: {{ .Values.config.selfServiceUrl | quote }}}
             - name: TREE_API_TOKEN
               valueFrom: {secretKeyRef: {name: {{ $secret }}, key: tree-api-token, optional: true}}
+            - name: APP_KEYS
+              valueFrom: {secretKeyRef: {name: {{ $secret }}, key: app-keys, optional: true}}
             - {name: USAGE_PROFILES_ENABLED, value: {{ .Values.usageProfiles.enabled | default false | quote }}}
             - {name: USAGE_PROFILES_DAYS, value: {{ .Values.usageProfiles.days | default 14 | int64 | quote }}}
             - {name: USAGE_PROFILES_MIN_KEYS, value: {{ .Values.usageProfiles.minKeys | default 5 | int64 | quote }}}

@@ -65,7 +65,9 @@ type Options struct {
 	Workspaces *workspace.Service
 	// Tokens are the personal API tokens (aiaas_…) for scripts, CI and notebooks; a nil Service = none.
 	Tokens TokenOptions
-	Log    *zap.SugaredLogger
+	// Apps are the server-side applications that fetch their LLM key with their own token (POST /v1/apps/{app}/key, APP_KEYS); none = route off. Needs Keys, MasterKey and Workspaces as well.
+	Apps map[string]AppConfig
+	Log  *zap.SugaredLogger
 }
 
 type Server struct {
@@ -95,6 +97,8 @@ type Server struct {
 	probes   *ginweb.Health
 	// tokens is nil without an API token service.
 	tokens *apiTokens
+	apps   map[string]AppConfig
+	appLim *appLimits
 	log    *zap.SugaredLogger
 }
 
@@ -109,7 +113,7 @@ func New(o Options) *Server {
 	}
 	return &Server{probes: probes, tokens: tokens, devMode: o.DevMode, devUser: strings.ToLower(strings.TrimSpace(o.DevAuthUser)), version: o.Version, swagger: o.SwaggerJSON, chatURL: o.ChatURL, apiURL: o.APIURL, adminUI: o.AdminUIURL,
 		verifier: o.Verifier, access: o.Access, keys: o.Keys, quota: o.Quota, master: o.MasterKey, gateway: o.Gateway, treeTok: o.TreeToken, profiles: o.Profiles, onTree: o.OnTreeChange,
-		fleet: o.Fleet, health: o.Health, material: o.Material, aliases: o.Aliases, gpu: o.GPU, usage: o.Usage, ws: o.Workspaces, log: o.Log}
+		fleet: o.Fleet, health: o.Health, material: o.Material, aliases: o.Aliases, gpu: o.GPU, usage: o.Usage, ws: o.Workspaces, apps: o.Apps, appLim: newAppLimits(), log: o.Log}
 }
 
 // MaxRequestBodyBytes bounds a request body on the API's listener (ginweb.LimitRequestBody: 413 where the request announces more, a failed read where it does not). The largest JSON body, a project with its settings or a batch job, is a few kilobytes.
@@ -202,6 +206,11 @@ func (s *Server) Router() *gin.Engine {
 		t.PUT("/projects/:node", s.putTreeProject)
 		t.DELETE("/projects/:node", s.deleteTreeProject)
 		t.GET("/catalog", s.getTreeCatalog)
+	}
+
+	if len(s.apps) > 0 && s.keys != nil && s.master != "" && s.ws != nil {
+		// Server-side applications (e.g. the Overleaf pilot) fetch their LLM key with a token of their own, not as a person (app_keys.go).
+		r.POST("/v1/apps/:app/key", ginweb.DisableCaching(), s.createAppKey)
 	}
 
 	if s.treeTok != "" {

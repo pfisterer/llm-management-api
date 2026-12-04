@@ -42,6 +42,8 @@ secrets:
   usageProfilesDbConnectionString: ""
   # Token of the budget tree (resource-management-api) for /v1/tree; empty = off.
   treeApiToken: ""
+  # Server-side applications that fetch their LLM key with their own token (POST /v1/apps/{app}/key), as JSON: {"overleaf": {"token": "<at least 32 characters>", "projects": ["p_…"]}}; the projects are nodes of the budget tree whose LLM tokens the app's key spends. Empty = off.
+  appKeys: ""
   # Token LibreChat sends to the chat exchange (:8089) as its API key; empty = the exchange refuses every request.
   chatExchangeToken: ""
   # LibreChat's JWT_SECRET: the chat UI's side channel (:8093, /dhbw-chat/api/) checks LibreChat's access tokens with it; empty = the side channel refuses every request.

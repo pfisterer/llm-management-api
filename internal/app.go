@@ -492,6 +492,7 @@ func run(cfg Config, log *zap.SugaredLogger) error {
 		Keys:         keySvc,
 		Quota:        quota,
 		TreeToken:    cfg.TreeToken,
+		Apps:         cfg.Apps,
 		Profiles:     profileReport,
 		OnTreeChange: onTree,
 		Fleet:        fleetSvc,

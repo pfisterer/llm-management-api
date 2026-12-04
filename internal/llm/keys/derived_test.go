@@ -23,3 +23,21 @@ func TestDerivedKeysGolden(t *testing.T) {
 		}
 	}
 }
+
+// App keys are derived the same way, with their own prefix and context: another app or project gives another key, and none of them is a workspace or chat key.
+func TestAppKey(t *testing.T) {
+	a := AppKey("master-key", "overleaf", "t-1")
+	if len(a) != len("sk-app-")+48 || a[:7] != "sk-app-" || a != AppKey("master-key", "overleaf", "t-1") {
+		t.Fatalf("app key %s", a)
+	}
+	for _, other := range []string{AppKey("master-key", "overleaf", "t-2"), AppKey("master-key", "other", "t-1"), AppKey("other-key", "overleaf", "t-1"), WorkspaceKey("master-key", "overleaf", "t-1")} {
+		if other == a || other[len(other)-48:] == a[7:] {
+			t.Errorf("%s collides with %s", other, a)
+		}
+	}
+	for name, ok := range map[string]bool{"overleaf": true, "a-1": true, "": false, "Overleaf": false, "1app": false, "a_b": false, "abcdefghijklmnopqrstuvwxyz0123456": false} {
+		if ValidAppName(name) != ok {
+			t.Errorf("ValidAppName(%q) = %v", name, !ok)
+		}
+	}
+}
