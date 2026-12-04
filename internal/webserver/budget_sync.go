@@ -142,7 +142,7 @@ func (b *BudgetSync) WriteMetrics(w *promtext.Writer) {
 	if last == nil {
 		return
 	}
-	w.Header("aiaas_llm_keys", "gauge", "LiteLLM keys of people at the last budget sync, by kind (own, chat, workspace) and state (pool: in a project's pool the person may draw from; none: outside every pool, cannot spend).")
+	w.Header("aiaas_llm_keys", "gauge", "LiteLLM keys of people at the last budget sync, by kind (own, chat, workspace, app) and state (pool: in a project's pool the person may draw from; none: outside every pool, cannot spend).")
 	for _, k := range keys.KeyKinds {
 		for _, st := range keys.KeyStates {
 			w.Sample("aiaas_llm_keys", float64(last.keys.Count(k, st)), "kind", k, "state", st)

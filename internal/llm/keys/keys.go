@@ -8,6 +8,7 @@
 //     short, stable tag of its owner ("laptop@3f9a12c4"); it is shown without.
 //   - The chat key ("librechat@…") is created by the chat exchange, not by the
 //     person, and does not count against the per-person limit.
+//   - So are the keys apps make on a person's behalf ("app-overleaf@…", see EnsureAppUserKey): automatic, in the default project's pool like the chat key, not counted, their names reserved.
 package keys
 
 import (
@@ -129,8 +130,10 @@ type KeyView struct {
 	Project     string `json:"project" example:"t-7841d99e-68a2-47b7-88a5-1ab55180f4f5"`
 	ProjectName string `json:"project_name" example:"Machine Learning WWI23SEB"`
 	// Workspace is the workspace project whose servers use the key (the key of a person's workspaces, see EnsureWorkspaceKey), WorkspaceName its name; empty for every other key.
-	Workspace      string   `json:"workspace,omitempty" example:"t-f5fbea5b-c451-4d95-83a7-a008e3376a1e"`
-	WorkspaceName  string   `json:"workspace_name,omitempty" example:"Workspace-Testprojekt"`
+	Workspace     string `json:"workspace,omitempty" example:"t-f5fbea5b-c451-4d95-83a7-a008e3376a1e"`
+	WorkspaceName string `json:"workspace_name,omitempty" example:"Workspace-Testprojekt"`
+	// App is the application that uses the key on the person's behalf (see EnsureAppUserKey), e.g. overleaf; empty for every other key.
+	App            string   `json:"app,omitempty" example:"overleaf"`
 	Spend          float64  `json:"spend"`
 	Budget         *float64 `json:"budget"`
 	BudgetDuration *string  `json:"budget_duration"`
@@ -292,9 +295,14 @@ func view(keys []litellm.Key, pools []Pool) ([]KeyView, int) {
 		if ws, ok := strings.CutPrefix(v.Name, workspaceAlias("")); ok && !v.Chat {
 			v.Workspace = ws
 		}
-		// Automatic keys (the chat's, the workspaces') come back by themselves and do not count against the person's own.
+		if app, ok := appOf(k); ok {
+			v.App = app
+		}
+		// Automatic keys (the chat's, the workspaces', the apps') come back by themselves and do not count against the person's own.
 		if v.Chat {
 			v.Name = "DHBW-Chat (automatisch)"
+		} else if v.App != "" {
+			v.Name = strings.ToUpper(v.App[:1]) + v.App[1:] + " (automatisch)"
 		} else if v.Workspace == "" {
 			own++
 		}
@@ -361,7 +369,7 @@ func (s *Service) Create(ctx context.Context, p Person, g Grant, name, project s
 	if safe == "" || !regexp.MustCompile(`[A-Za-z0-9]`).MatchString(safe) {
 		return "", KeyView{}, ErrNameRequired
 	}
-	if isChatAlias(safe) || strings.HasPrefix(safe, workspaceAlias("")) {
+	if isChatAlias(safe) || strings.HasPrefix(safe, workspaceAlias("")) || strings.HasPrefix(safe, appUserPrefix) {
 		return "", KeyView{}, ErrNameReserved
 	}
 	info, keys, err := s.reconcile(ctx, p, g)
@@ -377,7 +385,7 @@ func (s *Service) Create(ctx context.Context, p Person, g Grant, name, project s
 		return "", KeyView{}, ErrTooManyKeys
 	}
 	for _, v := range views {
-		if !v.Chat && v.Name == safe {
+		if !v.Chat && v.App == "" && v.Name == safe {
 			return "", KeyView{}, ErrDuplicate
 		}
 	}
@@ -395,7 +403,7 @@ func (s *Service) Create(ctx context.Context, p Person, g Grant, name, project s
 	return secret, KeyView{Name: safe, Project: pool.Slug, ProjectName: pool.Name}, nil
 }
 
-// SetDefaultProject stores the project whose pool the person's chat and new keys use by default, and moves the chat key there right away, with that project's key budget.
+// SetDefaultProject stores the project whose pool the person's chat and new keys use by default, and moves the chat key and the apps' keys there right away, with that project's key budget.
 func (s *Service) SetDefaultProject(ctx context.Context, p Person, g Grant, project string) (Pool, error) {
 	pool, ok := g.pool(strings.TrimSpace(project))
 	if !ok {
@@ -414,7 +422,8 @@ func (s *Service) SetDefaultProject(ctx context.Context, p Person, g Grant, proj
 		}
 	}
 	for _, k := range keys {
-		if k.Alias != nil && isChatAlias(*k.Alias) && k.Team() != pool.Slug {
+		_, isApp := appOf(k)
+		if k.Alias != nil && (isChatAlias(*k.Alias) || isApp) && k.Team() != pool.Slug {
 			if err := s.moveKey(ctx, p.UserID(), k.Token, pool); err != nil {
 				return Pool{}, err
 			}
@@ -655,6 +664,14 @@ func (s *Service) SyncKeys(ctx context.Context, info litellm.UserInfo, g Grant, 
 				k.TeamID = &own.Slug
 			}
 		}
+		// An app's key goes with the default project, like the chat key (SetDefaultProject); never deleted, the app makes it again when it is gone anyway.
+		if _, ok := appOf(k); ok && hasPool && k.Team() != def.Slug {
+			if err := s.moveKey(ctx, info.UserID, k.Token, def); err != nil {
+				return writes, err
+			}
+			writes++
+			k.TeamID = &def.Slug
+		}
 		pool, inPool := g.pool(k.Team())
 		switch {
 		case !inPool && hasPool:
@@ -685,12 +702,12 @@ func (s *Service) SyncKeys(ctx context.Context, info litellm.UserInfo, g Grant, 
 	return writes, nil
 }
 
-// KeyTally counts keys by kind (own: made by the person; chat: the chat's; workspace: a project's workspace key) and state (pool: in a pool the person may draw from; none: outside every pool, cannot spend), for the metrics. No key, alias or person is kept, only the counts.
+// KeyTally counts keys by kind (own: made by the person; chat: the chat's; workspace: a project's workspace key; app: an app's key on the person's behalf) and state (pool: in a pool the person may draw from; none: outside every pool, cannot spend), for the metrics. No key, alias or person is kept, only the counts.
 type KeyTally struct{ counts map[[2]string]int }
 
 // KeyKinds and KeyStates are the label values of KeyTally.
 var (
-	KeyKinds  = []string{"chat", "own", "workspace"}
+	KeyKinds  = []string{"app", "chat", "own", "workspace"}
 	KeyStates = []string{"none", "pool"}
 )
 
@@ -704,6 +721,8 @@ func (t *KeyTally) add(k litellm.Key, inPool bool) {
 	kind := "own"
 	if _, ok := workspaceOf(k); ok {
 		kind = "workspace"
+	} else if _, ok := appOf(k); ok {
+		kind = "app"
 	} else if k.Alias != nil && isChatAlias(*k.Alias) {
 		kind = "chat"
 	}

@@ -17,6 +17,11 @@ func TestDerivedKeysGolden(t *testing.T) {
 		{WorkspaceKey("", "", "wwi23seb-ml"), "sk-ws-a27d2f3ffa0460f20e004e39eb177b3370854935ffdc976c"},
 		{WorkspaceKey("", "", "kurs"), "sk-ws-af9d6004df9ffa320322226038161a82f6ea976b49a33921"},
 		{WorkspaceKey("", "", ""), "sk-ws-44ebf696642f1ac777998dfd1dfb3e8b121084a3ef82d514"},
+		// App keys (0.2.111) and app keys of a person (0.2.112): values as of 04.12.2026.
+		{AppKey("master-key", "overleaf", "t-1"), "sk-app-bdd737d43754f3910ad3e02e0fdee387d51b99a9ec51f000"},
+		{AppUserKey("master-key", "overleaf", "kc-6f31baab"), "sk-app-a1e4cff290dc0ad8962d67da81cf68591f598b24b77f5825"},
+		{AppUserKey("sk-1234", "overleaf", "kc-0b6e4a1c-2f3d-4e5f-8a9b-0c1d2e3f4a5b"), "sk-app-001252a3bc780ab758e06e4319a49e0dc31445d48d517c19"},
+		{AppUserKey("", "", ""), "sk-app-c70e373bbb210eac9e7aeaaf487656a5b8a75018647000f5"},
 	} {
 		if tc.got != tc.want {
 			t.Errorf("derived key %s, want %s", tc.got, tc.want)
@@ -38,6 +43,19 @@ func TestAppKey(t *testing.T) {
 	for name, ok := range map[string]bool{"overleaf": true, "a-1": true, "": false, "Overleaf": false, "1app": false, "a_b": false, "abcdefghijklmnopqrstuvwxyz0123456": false} {
 		if ValidAppName(name) != ok {
 			t.Errorf("ValidAppName(%q) = %v", name, !ok)
+		}
+	}
+}
+
+// A person's app key differs from the app's project keys, from other people's and other apps', and from the chat and workspace keys.
+func TestAppUserKey(t *testing.T) {
+	a := AppUserKey("master-key", "overleaf", "kc-1")
+	if len(a) != len("sk-app-")+48 || a[:7] != "sk-app-" || a != AppUserKey("master-key", "overleaf", "kc-1") {
+		t.Fatalf("app user key %s", a)
+	}
+	for _, other := range []string{AppUserKey("master-key", "overleaf", "kc-2"), AppUserKey("master-key", "other", "kc-1"), AppUserKey("other-key", "overleaf", "kc-1"), AppKey("master-key", "overleaf", "kc-1"), ChatKey("master-key", "kc-1"), WorkspaceKey("master-key", "kc-1", "overleaf")} {
+		if other == a || other[len(other)-48:] == a[7:] {
+			t.Errorf("%s collides with %s", other, a)
 		}
 	}
 }

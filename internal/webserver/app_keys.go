@@ -18,16 +18,17 @@ import (
 	"golang.org/x/time/rate"
 )
 
-// AppConfig is a server-side application that fetches its LLM key here (POST /v1/apps/{app}/key), e.g. the Overleaf pilot: its own token and the projects of the budget tree (nodes, p_…) whose pools it may draw from. Not a person: the key belongs to the app's service user (keys.AppUserID) and spends the project's LLM tokens.
+// AppConfig is a server-side application that fetches its LLM keys here, e.g. the Overleaf pilot, with its own token. Projects are the projects of the budget tree (nodes, p_…) whose pools it may draw from with a key of its own (POST /v1/apps/{app}/key; the key belongs to the app's service user keys.AppUserID and spends the project's LLM tokens). UserKeys lets it fetch a person's key instead (POST /v1/apps/{app}/user-key; the key belongs to the person and spends their LLM tokens, see keys.EnsureAppUserKey).
 type AppConfig struct {
 	Token    string   `json:"token"`
 	Projects []string `json:"projects"`
+	UserKeys bool     `json:"user_keys"`
 }
 
 // appTokenMinLen is the shortest app token accepted: the route is on the public API host, the token is its only protection.
 const appTokenMinLen = 32
 
-// ParseApps reads APP_KEYS: a JSON object of app name to AppConfig, e.g. {"overleaf": {"token": "…", "projects": ["p_…"]}}; empty = no apps. Every app needs a valid name (keys.ValidAppName), a token of at least 32 characters used by no other app, and at least one project.
+// ParseApps reads APP_KEYS: a JSON object of app name to AppConfig, e.g. {"overleaf": {"token": "…", "user_keys": true}} or {"overleaf": {"token": "…", "projects": ["p_…"]}}; empty = no apps. Every app needs a valid name (keys.ValidAppName), a token of at least 32 characters used by no other app, and at least one project or user_keys.
 func ParseApps(raw string) (map[string]AppConfig, error) {
 	if strings.TrimSpace(raw) == "" {
 		return nil, nil
@@ -55,8 +56,8 @@ func ParseApps(raw string) (map[string]AppConfig, error) {
 				projects = append(projects, p)
 			}
 		}
-		if len(projects) == 0 {
-			return nil, fmt.Errorf("APP_KEYS: %s has no projects", name)
+		if len(projects) == 0 && !a.UserKeys {
+			return nil, fmt.Errorf("APP_KEYS: %s has neither projects nor user_keys", name)
 		}
 		a.Projects = projects
 		apps[name] = a
@@ -64,15 +65,23 @@ func ParseApps(raw string) (map[string]AppConfig, error) {
 	return apps, nil
 }
 
-// appLimits bounds the app route: all requests together (also those with a wrong token or an unknown app, against guessing) and, once authenticated, each app on its own. An app asks once per rollout; these leave plenty of room for that and none for a flood.
+// appLimits bounds an app route: all requests together (also those with a wrong token or an unknown app, against guessing) and, once authenticated, each app on its own. An app asks for its own key once per rollout; newAppLimits leaves plenty of room for that and none for a flood.
+
 type appLimits struct {
-	all  *rate.Limiter
-	mu   sync.Mutex
-	apps map[string]*rate.Limiter
+	all      *rate.Limiter
+	mu       sync.Mutex
+	apps     map[string]*rate.Limiter
+	appEvery time.Duration
+	appBurst int
 }
 
 func newAppLimits() *appLimits {
-	return &appLimits{all: rate.NewLimiter(rate.Every(time.Second), 20), apps: map[string]*rate.Limiter{}}
+	return &appLimits{all: rate.NewLimiter(rate.Every(time.Second), 20), apps: map[string]*rate.Limiter{}, appEvery: 6 * time.Second, appBurst: 10}
+}
+
+// newUserKeyLimits bounds the user-key route: an app asks for each of its users, at most every few minutes per person (it caches the key), so it gets more room than for its own keys, still far from a flood.
+func newUserKeyLimits() *appLimits {
+	return &appLimits{all: rate.NewLimiter(rate.Every(50*time.Millisecond), 100), apps: map[string]*rate.Limiter{}, appEvery: 100 * time.Millisecond, appBurst: 60}
 }
 
 func (l *appLimits) app(name string) *rate.Limiter {
@@ -80,7 +89,7 @@ func (l *appLimits) app(name string) *rate.Limiter {
 	defer l.mu.Unlock()
 	lim, ok := l.apps[name]
 	if !ok {
-		lim = rate.NewLimiter(rate.Every(6*time.Second), 10)
+		lim = rate.NewLimiter(rate.Every(l.appEvery), l.appBurst)
 		l.apps[name] = lim
 	}
 	return lim
@@ -175,4 +184,120 @@ func (s *Server) createAppKey(c *gin.Context) {
 	}
 	s.log.Infow("app key handed out", "app", name, "project", node, "llm_project", pool.Slug)
 	c.JSON(http.StatusOK, AppKeyResponse{Key: key, Project: node, LLMProject: pool.Slug, BaseURL: s.apiURL})
+}
+
+// AppUserKeyRequest names the person whose key the app wants: their e-mail and, when the app knows it (e.g. from its OIDC login), their Keycloak sub; without it the person is looked up by e-mail and must have used the LLM before.
+type AppUserKeyRequest struct {
+	User    string `json:"user" binding:"required" example:"max.mustermann@dhbw.de"`
+	Subject string `json:"subject,omitempty" example:"0b6e4a1c-2f3d-4e5f-8a9b-0c1d2e3f4a5b"`
+}
+
+// AppUserKeyResponse is the person's key for the app, drawing from the LLM project of theirs that the chat uses (their default); an empty Key with a Reason means definitely no key (no LLM tokens, unknown to the LLM service).
+type AppUserKeyResponse struct {
+	Key        string `json:"key" example:"sk-app-…"`
+	LLMProject string `json:"llm_project,omitempty" example:"t-7841d99e-68a2-47b7-88a5-1ab55180f4f5"`
+	BaseURL    string `json:"base_url,omitempty" example:"https://api.llm.services.dhbw.cloud/v1"`
+	Reason     string `json:"reason,omitempty" example:"Kein Projekt mit LLM-Tokens."`
+}
+
+// createAppUserKey godoc
+//
+//	@ID				createAppUserKey
+//	@Summary		LLM key of a person for a server-side application
+//	@Description	For a configured application with user_keys (APP_KEYS, e.g. overleaf) with its own token, not for people: the person's key for the app, derived from the master key (the same on every call), owned by the person and made in the pool of their default LLM project (the chat's) if need be, so it spends their own LLM tokens within their limits. A person without LLM tokens, unknown to the LLM service, or whose sub and e-mail do not belong together gets 200 with an empty key and the reason; error statuses only when it could not be found out. Rate-limited.
+//	@Tags			apps
+//	@Accept			json
+//	@Produce		json
+//	@Security		BearerAuth
+//	@Param			app		path		string				true	"the app's name"
+//	@Param			request	body		AppUserKeyRequest	true	"the person"
+//	@Success		200		{object}	AppUserKeyResponse
+//	@Failure		400		{object}	ErrorResponse
+//	@Failure		401		{object}	ErrorResponse
+//	@Failure		403		{object}	ErrorResponse
+//	@Failure		429		{object}	ErrorResponse
+//	@Failure		502		{object}	ErrorResponse
+//	@Failure		503		{object}	ErrorResponse
+//	@Router			/v1/apps/{app}/user-key [post]
+func (s *Server) createAppUserKey(c *gin.Context) {
+	if !s.userKeyLim.all.Allow() {
+		tooMany(c)
+		return
+	}
+	name := c.Param("app")
+	app, ok := s.apps[name]
+	if !ok || !authn.BearerIs(c.GetHeader("Authorization"), app.Token) {
+		abortMachine(c, http.StatusUnauthorized, "unauthenticated", "Token fehlt oder ist falsch.")
+		return
+	}
+	if !app.UserKeys {
+		abortMachine(c, http.StatusForbidden, "forbidden", "Die Anwendung darf keine Keys für Personen holen.")
+		return
+	}
+	if !s.userKeyLim.app(name).Allow() {
+		tooMany(c)
+		return
+	}
+	var req AppUserKeyRequest
+	email := ""
+	if err := c.ShouldBindJSON(&req); err == nil {
+		email = strings.ToLower(strings.TrimSpace(req.User))
+	}
+	if email == "" || !strings.Contains(email, "@") {
+		abortMachine(c, http.StatusBadRequest, "invalid", "user fehlt.")
+		return
+	}
+	ctx := c.Request.Context()
+	sub := strings.TrimSpace(req.Subject)
+	given := sub != ""
+	if !given {
+		found, known, err := s.keys.SubjectOf(ctx, email)
+		if err != nil {
+			s.log.Errorw("app user key: LiteLLM not reachable", "app", name, "error", err)
+			abortMachine(c, http.StatusBadGateway, "upstream", "LiteLLM nicht erreichbar.")
+			return
+		}
+		if !known {
+			c.JSON(http.StatusOK, AppUserKeyResponse{Reason: "person unknown to the LLM service"})
+			return
+		}
+		sub = found
+	}
+	p := keys.Person{Subject: sub, Email: email}
+	// A sub handed over with the e-mail must belong to it, else the key would go to another person's LiteLLM user (or make a second one with this e-mail).
+	if given {
+		err := s.keys.CheckIdentity(ctx, p)
+		if errors.Is(err, keys.ErrIdentityMismatch) {
+			s.log.Warnw("app user key: sub and e-mail do not belong together", "app", name)
+			c.JSON(http.StatusOK, AppUserKeyResponse{Reason: "sub and e-mail do not belong together"})
+			return
+		}
+		if err != nil {
+			s.log.Errorw("app user key: identity not checked", "app", name, "error", err)
+			abortMachine(c, http.StatusBadGateway, "upstream", "LiteLLM nicht erreichbar.")
+			return
+		}
+	}
+	g, status, why := s.quota.GrantFor(ctx, s.access.Who(ctx, email).Tokens)
+	if status >= 500 {
+		s.log.Errorw("app user key: projects not readable", "app", name, "reason", why.String())
+		abortMachine(c, http.StatusServiceUnavailable, "unavailable", why.String())
+		return
+	}
+	if status != 0 {
+		c.JSON(http.StatusOK, AppUserKeyResponse{Reason: why.String()})
+		return
+	}
+	key, pool, err := s.keys.EnsureAppUserKey(ctx, name, p, g, s.master)
+	if errors.Is(err, keys.ErrNotEligible) {
+		c.JSON(http.StatusOK, AppUserKeyResponse{Reason: "no project with LLM tokens"})
+		return
+	}
+	if err != nil {
+		s.log.Errorw("app user key: not made", "app", name, "error", err)
+		abortMachine(c, http.StatusBadGateway, "upstream", "Key konnte nicht angelegt werden.")
+		return
+	}
+	s.log.Debugw("app user key handed out", "app", name, "llm_project", pool.Slug)
+	c.JSON(http.StatusOK, AppUserKeyResponse{Key: key, LLMProject: pool.Slug, BaseURL: s.apiURL})
 }

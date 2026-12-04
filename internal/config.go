@@ -97,7 +97,7 @@ type Config struct {
 	// Budget tree (docs/bauplan.md, Stufe 8): its token for /v1/tree (empty = off) and where people get a project. The LLM tokens, rate limits and extra models come from the tree's projects, one pool (a LiteLLM team) per project.
 	TreeToken      string
 	SelfServiceURL string
-	// Apps are the server-side applications that fetch their LLM key with their own token (APP_KEYS, see webserver.ParseApps); none = off.
+	// Apps are the server-side applications that fetch their LLM key, or with user_keys a person's, with their own token (APP_KEYS, see webserver.ParseApps); none = off.
 	Apps map[string]webserver.AppConfig
 	// Requests and tokens per minute of a project for which the tree sets none, and the model groups every project may use.
 	LLMDefaultRPM int

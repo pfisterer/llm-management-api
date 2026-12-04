@@ -42,7 +42,7 @@ secrets:
   usageProfilesDbConnectionString: ""
   # Token of the budget tree (resource-management-api) for /v1/tree; empty = off.
   treeApiToken: ""
-  # Server-side applications that fetch their LLM key with their own token (POST /v1/apps/{app}/key), as JSON: {"overleaf": {"token": "<at least 32 characters>", "projects": ["p_…"]}}; the projects are nodes of the budget tree whose LLM tokens the app's key spends. Empty = off.
+  # Server-side applications that fetch their LLM key with their own token (POST /v1/apps/{app}/key), as JSON: {"overleaf": {"token": "<at least 32 characters>", "projects": ["p_…"]}}; the projects are nodes of the budget tree whose LLM tokens the app's key spends. With "user_keys": true the app may fetch a person's key instead (POST /v1/apps/{app}/user-key), spending that person's LLM tokens; projects are then optional. Empty = off.
   appKeys: ""
   # Token LibreChat sends to the chat exchange (:8089) as its API key; empty = the exchange refuses every request.
   chatExchangeToken: ""
