@@ -180,6 +180,9 @@ func stores(ctx context.Context, cfg Config, log *zap.SugaredLogger) (allStores,
 	return allStores{fs, cs, gs, us, ws, wc, gf, gm, ts, rs, js, ds, ss, db}, nil
 }
 
+// appIDTokenLeeway is how long after its exp an app's ID token is still taken, for clock skew between Keycloak and the cluster; the app hands it on within seconds of the login.
+const appIDTokenLeeway = 30 * time.Second
+
 // dbWait is how long the service waits for Postgres and the OIDC provider at startup before it gives up (decided 10.11.2026).
 const dbWait = 60 * time.Second
 
@@ -438,6 +441,22 @@ func run(cfg Config, log *zap.SugaredLogger) error {
 		log.Warnw("no OIDC issuer configured: requests without a bearer are the dev user (development mode)", "dev_user", cfg.DevAuthUser)
 	}
 
+	// Apps with oidc_client_id get a person's key only against an ID token of that person issued to their client: one verifier per app, same realm and keys as the API's own, the app's client as audience, a little leeway on exp.
+	appVerifiers := map[string]webserver.TokenVerifier{}
+	for name, app := range cfg.Apps {
+		if app.OIDCClientID == "" {
+			continue
+		}
+		if cfg.OIDCIssuerURL == "" {
+			return fmt.Errorf("APP_KEYS: %s has oidc_client_id, but OIDC_ISSUER_URL is not set", name)
+		}
+		v, err := oidcauth.NewWithRetry(context.Background(), oidcauth.Config{IssuerURL: cfg.OIDCIssuerURL, ClientID: app.OIDCClientID, JWKSURL: cfg.OIDCJWKSURL, ExpiryLeeway: appIDTokenLeeway}, log, retry.Policy{Total: dbWait})
+		if err != nil {
+			return fmt.Errorf("oidc for app %s: %w", name, err)
+		}
+		appVerifiers[name] = v
+	}
+
 	lite := litellm.New(cfg.LiteLLMURL, cfg.LiteLLMMasterKey, 15*time.Second)
 	// The models behind the aliases and the limits of every model name: for the self-service (/v1/models/aliases) and for the workspace keys (VS Code's maxInputTokens).
 	aliasView := webserver.NewModelAliases(lite, cfg.LLMBaseModels, log)
@@ -493,6 +512,7 @@ func run(cfg Config, log *zap.SugaredLogger) error {
 		Quota:        quota,
 		TreeToken:    cfg.TreeToken,
 		Apps:         cfg.Apps,
+		AppVerifiers: appVerifiers,
 		Profiles:     profileReport,
 		OnTreeChange: onTree,
 		Fleet:        fleetSvc,

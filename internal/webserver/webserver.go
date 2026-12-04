@@ -67,7 +67,9 @@ type Options struct {
 	Tokens TokenOptions
 	// Apps are the server-side applications that fetch their LLM key with their own token (POST /v1/apps/{app}/key, APP_KEYS), or a person's key (POST /v1/apps/{app}/user-key, apps with user_keys, needs Access and Quota.Projects too); none = routes off. Needs Keys, MasterKey and Workspaces as well.
 	Apps map[string]AppConfig
-	Log  *zap.SugaredLogger
+	// AppVerifiers check the ID tokens of the apps with oidc_client_id, one per app, each with the app's client as audience; an app with oidc_client_id and no verifier gets no person's key (503).
+	AppVerifiers map[string]TokenVerifier
+	Log          *zap.SugaredLogger
 }
 
 type Server struct {
@@ -96,11 +98,12 @@ type Server struct {
 	ws       *workspace.Service
 	probes   *ginweb.Health
 	// tokens is nil without an API token service.
-	tokens     *apiTokens
-	apps       map[string]AppConfig
-	appLim     *appLimits
-	userKeyLim *appLimits
-	log        *zap.SugaredLogger
+	tokens       *apiTokens
+	apps         map[string]AppConfig
+	appVerifiers map[string]TokenVerifier
+	appLim       *appLimits
+	userKeyLim   *appLimits
+	log          *zap.SugaredLogger
 }
 
 func New(o Options) *Server {
@@ -114,7 +117,7 @@ func New(o Options) *Server {
 	}
 	return &Server{probes: probes, tokens: tokens, devMode: o.DevMode, devUser: strings.ToLower(strings.TrimSpace(o.DevAuthUser)), version: o.Version, swagger: o.SwaggerJSON, chatURL: o.ChatURL, apiURL: o.APIURL, adminUI: o.AdminUIURL,
 		verifier: o.Verifier, access: o.Access, keys: o.Keys, quota: o.Quota, master: o.MasterKey, gateway: o.Gateway, treeTok: o.TreeToken, profiles: o.Profiles, onTree: o.OnTreeChange,
-		fleet: o.Fleet, health: o.Health, material: o.Material, aliases: o.Aliases, gpu: o.GPU, usage: o.Usage, ws: o.Workspaces, apps: o.Apps, appLim: newAppLimits(), userKeyLim: newUserKeyLimits(), log: o.Log}
+		fleet: o.Fleet, health: o.Health, material: o.Material, aliases: o.Aliases, gpu: o.GPU, usage: o.Usage, ws: o.Workspaces, apps: o.Apps, appVerifiers: o.AppVerifiers, appLim: newAppLimits(), userKeyLim: newUserKeyLimits(), log: o.Log}
 }
 
 // MaxRequestBodyBytes bounds a request body on the API's listener (ginweb.LimitRequestBody: 413 where the request announces more, a failed read where it does not). The largest JSON body, a project with its settings or a batch job, is a few kilobytes.

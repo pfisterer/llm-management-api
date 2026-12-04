@@ -1,6 +1,7 @@
 package webserver
 
 import (
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -13,22 +14,24 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"github.com/pfisterer/cloud-self-service-golib/authn"
+	"github.com/pfisterer/cloud-self-service-golib/oidcauth"
 	"github.com/pfisterer/llm-management-api/internal/cluster/workspace"
 	"github.com/pfisterer/llm-management-api/internal/llm/keys"
 	"golang.org/x/time/rate"
 )
 
-// AppConfig is a server-side application that fetches its LLM keys here, e.g. the Overleaf pilot, with its own token. Projects are the projects of the budget tree (nodes, p_…) whose pools it may draw from with a key of its own (POST /v1/apps/{app}/key; the key belongs to the app's service user keys.AppUserID and spends the project's LLM tokens). UserKeys lets it fetch a person's key instead (POST /v1/apps/{app}/user-key; the key belongs to the person and spends their LLM tokens, see keys.EnsureAppUserKey).
+// AppConfig is a server-side application that fetches its LLM keys here, e.g. the Overleaf pilot, with its own token. Projects are the projects of the budget tree (nodes, p_…) whose pools it may draw from with a key of its own (POST /v1/apps/{app}/key; the key belongs to the app's service user keys.AppUserID and spends the project's LLM tokens). UserKeys lets it fetch a person's key instead (POST /v1/apps/{app}/user-key; the key belongs to the person and spends their LLM tokens, see keys.EnsureAppUserKey). OIDCClientID, when set, is the app's client in the realm: a person's key is then handed out only against an ID token of exactly that person issued to this client (id_token), so the app token alone gets no key and a leaked app token is no key to everybody's LLM tokens.
 type AppConfig struct {
-	Token    string   `json:"token"`
-	Projects []string `json:"projects"`
-	UserKeys bool     `json:"user_keys"`
+	Token        string   `json:"token"`
+	Projects     []string `json:"projects"`
+	UserKeys     bool     `json:"user_keys"`
+	OIDCClientID string   `json:"oidc_client_id,omitempty"`
 }
 
 // appTokenMinLen is the shortest app token accepted: the route is on the public API host, the token is its only protection.
 const appTokenMinLen = 32
 
-// ParseApps reads APP_KEYS: a JSON object of app name to AppConfig, e.g. {"overleaf": {"token": "…", "user_keys": true}} or {"overleaf": {"token": "…", "projects": ["p_…"]}}; empty = no apps. Every app needs a valid name (keys.ValidAppName), a token of at least 32 characters used by no other app, and at least one project or user_keys.
+// ParseApps reads APP_KEYS: a JSON object of app name to AppConfig, e.g. {"overleaf": {"token": "…", "user_keys": true, "oidc_client_id": "dhbw-sharelatex"}} or {"overleaf": {"token": "…", "projects": ["p_…"]}}; empty = no apps. Every app needs a valid name (keys.ValidAppName), a token of at least 32 characters used by no other app, and at least one project or user_keys.
 func ParseApps(raw string) (map[string]AppConfig, error) {
 	if strings.TrimSpace(raw) == "" {
 		return nil, nil
@@ -60,6 +63,10 @@ func ParseApps(raw string) (map[string]AppConfig, error) {
 			return nil, fmt.Errorf("APP_KEYS: %s has neither projects nor user_keys", name)
 		}
 		a.Projects = projects
+		a.OIDCClientID = strings.TrimSpace(a.OIDCClientID)
+		if a.OIDCClientID != "" && !a.UserKeys {
+			return nil, fmt.Errorf("APP_KEYS: %s has oidc_client_id without user_keys (it only applies to a person's key)", name)
+		}
 		apps[name] = a
 	}
 	return apps, nil
@@ -186,10 +193,11 @@ func (s *Server) createAppKey(c *gin.Context) {
 	c.JSON(http.StatusOK, AppKeyResponse{Key: key, Project: node, LLMProject: pool.Slug, BaseURL: s.apiURL})
 }
 
-// AppUserKeyRequest names the person whose key the app wants: their e-mail and, when the app knows it (e.g. from its OIDC login), their Keycloak sub; without it the person is looked up by e-mail and must have used the LLM before.
+// AppUserKeyRequest names the person whose key the app wants: their e-mail and, when the app knows it (e.g. from its OIDC login), their Keycloak sub; without it the person is looked up by e-mail and must have used the LLM before. IDToken is the person's fresh Keycloak ID token from the app's login, required for an app with oidc_client_id: it must be issued to that client and name this e-mail (and sub).
 type AppUserKeyRequest struct {
 	User    string `json:"user" binding:"required" example:"max.mustermann@dhbw.de"`
 	Subject string `json:"subject,omitempty" example:"0b6e4a1c-2f3d-4e5f-8a9b-0c1d2e3f4a5b"`
+	IDToken string `json:"id_token,omitempty" example:"eyJhbGciOiJSUzI1NiIs…"`
 }
 
 // AppUserKeyResponse is the person's key for the app, drawing from the LLM project of theirs that the chat uses (their default); an empty Key with a Reason means definitely no key (no LLM tokens, unknown to the LLM service).
@@ -204,7 +212,7 @@ type AppUserKeyResponse struct {
 //
 //	@ID				createAppUserKey
 //	@Summary		LLM key of a person for a server-side application
-//	@Description	For a configured application with user_keys (APP_KEYS, e.g. overleaf) with its own token, not for people: the person's key for the app, derived from the master key (the same on every call), owned by the person and made in the pool of their default LLM project (the chat's) if need be, so it spends their own LLM tokens within their limits. A person without LLM tokens, unknown to the LLM service, or whose sub and e-mail do not belong together gets 200 with an empty key and the reason; error statuses only when it could not be found out. Rate-limited.
+//	@Description	For a configured application with user_keys (APP_KEYS, e.g. overleaf) with its own token, not for people: the person's key for the app, derived from the master key (the same on every call), owned by the person and made in the pool of their default LLM project (the chat's) if need be, so it spends their own LLM tokens within their limits. A person without LLM tokens, unknown to the LLM service, or whose sub and e-mail do not belong together gets 200 with an empty key and the reason; error statuses only when it could not be found out. An app with oidc_client_id must send the person's ID token (id_token): signed by the realm, issued to that client (aud, azp), not expired and naming this e-mail and sub, else 401 (503 while the realm's keys cannot be fetched). Rate-limited.
 //	@Tags			apps
 //	@Accept			json
 //	@Produce		json
@@ -249,6 +257,13 @@ func (s *Server) createAppUserKey(c *gin.Context) {
 	}
 	ctx := c.Request.Context()
 	sub := strings.TrimSpace(req.Subject)
+	if app.OIDCClientID != "" {
+		tokenSub, ok := s.checkAppIDToken(c, name, app, req.IDToken, email, sub)
+		if !ok {
+			return
+		}
+		sub = tokenSub
+	}
 	given := sub != ""
 	if !given {
 		found, known, err := s.keys.SubjectOf(ctx, email)
@@ -300,4 +315,60 @@ func (s *Server) createAppUserKey(c *gin.Context) {
 	}
 	s.log.Debugw("app user key handed out", "app", name, "llm_project", pool.Slug)
 	c.JSON(http.StatusOK, AppUserKeyResponse{Key: key, LLMProject: pool.Slug, BaseURL: s.apiURL})
+}
+
+// checkAppIDToken checks the ID token an app with oidc_client_id hands on with a person's key request: signed by the realm, issued to the app's client (aud by the verifier, azp here), not expired (with the verifier's small leeway), with a verified e-mail equal to email and, when the app sent one, a sub equal to sub. It returns the token's sub; otherwise it has answered (401, or 503 while the realm's keys cannot be fetched) and returns false. Neither the token nor its claims are logged.
+func (s *Server) checkAppIDToken(c *gin.Context, name string, app AppConfig, raw, email, sub string) (string, bool) {
+	v := s.appVerifiers[name]
+	if v == nil {
+		s.log.Errorw("app user key: no ID token verifier for the app", "app", name)
+		abortMachine(c, http.StatusServiceUnavailable, "unavailable", "Anmeldungen können gerade nicht geprüft werden.")
+		return "", false
+	}
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		abortMachine(c, http.StatusUnauthorized, "unauthenticated", "id_token der Person fehlt.")
+		return "", false
+	}
+	claims, err := v.Verify(c.Request.Context(), raw)
+	if errors.Is(err, oidcauth.ErrKeysUnavailable) {
+		s.log.Warnw("app user key: realm keys unavailable", "app", name, "error", err)
+		abortMachine(c, http.StatusServiceUnavailable, "unavailable", "Anmeldungen können gerade nicht geprüft werden.")
+		return "", false
+	}
+	if err != nil {
+		s.log.Warnw("app user key: ID token refused", "app", name, "error", err)
+		abortMachine(c, http.StatusUnauthorized, "unauthenticated", "id_token ist ungültig oder abgelaufen.")
+		return "", false
+	}
+	if azp := tokenAZP(raw); azp != "" && azp != app.OIDCClientID {
+		s.log.Warnw("app user key: ID token issued to another client (azp)", "app", name)
+		abortMachine(c, http.StatusUnauthorized, "unauthenticated", "id_token ist nicht für diese Anwendung ausgestellt.")
+		return "", false
+	}
+	if claims.Identity() != email || claims.Subject == "" || (sub != "" && claims.Subject != sub) {
+		s.log.Warnw("app user key: ID token names another person", "app", name)
+		abortMachine(c, http.StatusUnauthorized, "unauthenticated", "id_token gehört zu einer anderen Person.")
+		return "", false
+	}
+	return claims.Subject, true
+}
+
+// tokenAZP reads the azp claim of a JWT whose signature has been verified already; empty when it has none or cannot be read.
+func tokenAZP(raw string) string {
+	parts := strings.Split(raw, ".")
+	if len(parts) != 3 {
+		return ""
+	}
+	payload, err := base64.RawURLEncoding.DecodeString(parts[1])
+	if err != nil {
+		return ""
+	}
+	var c struct {
+		AZP string `json:"azp"`
+	}
+	if json.Unmarshal(payload, &c) != nil {
+		return ""
+	}
+	return c.AZP
 }

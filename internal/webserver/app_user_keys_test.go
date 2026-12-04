@@ -18,7 +18,7 @@ import (
 const otherAppTok = "projects-only-token-0123456789abcdef012345"
 
 // userKeyServer is the API with the app overleaf (user_keys) and the app reports (projects only); member@dhbw.de draws from p_1 (LLM tokens), kurs@dhbw.de from p_1 through a group, none@dhbw.de is a member of p_2 only (none).
-func userKeyServer(t *testing.T) (http.Handler, *fakeLite) {
+func userKeyServer(t *testing.T, mods ...func(*Options)) (http.Handler, *fakeLite) {
 	t.Helper()
 	f, srv := newFakeLite(t)
 	ws := workspace.NewService(workspace.NewMemoryStore(), workspace.Config{Profiles: []workspace.Profile{{Slug: "cpu", Name: "CPU"}}},
@@ -33,7 +33,7 @@ func userKeyServer(t *testing.T) (http.Handler, *fakeLite) {
 		}
 	}
 	client := litellm.New(srv.URL, "master", 5*time.Second)
-	h := New(Options{DevMode: true, DevAuthUser: testDevUser, Workspaces: ws, MasterKey: "master-key", APIURL: "https://api.llm.example/v1",
+	o := Options{DevMode: true, DevAuthUser: testDevUser, Workspaces: ws, MasterKey: "master-key", APIURL: "https://api.llm.example/v1",
 		Access: accessFor(t, &roleprovider.Mock{Memberships: map[string][]string{"kurs@dhbw.de": {"group:kurs"}}}, nil, nil),
 		Keys:   keys.NewService(client, 5, keys.KeyBudget{Share: 0.05, Window: "4h"}),
 		Quota:  LLMQuota{DefaultRPM: 60, DefaultTPM: 200000, BaseModels: []string{"chat-default"}, Projects: ws},
@@ -41,8 +41,11 @@ func userKeyServer(t *testing.T) (http.Handler, *fakeLite) {
 			"overleaf": {Token: appTok, UserKeys: true},
 			"reports":  {Token: otherAppTok, Projects: []string{"p_1"}},
 		},
-		Log: zap.NewNop().Sugar()}).Router()
-	return h, f
+		Log: zap.NewNop().Sugar()}
+	for _, m := range mods {
+		m(&o)
+	}
+	return New(o).Router(), f
 }
 
 func userKey(t *testing.T, h http.Handler, body string) AppUserKeyResponse {
