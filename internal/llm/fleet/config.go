@@ -30,6 +30,8 @@ type Override struct {
 	Enabled      *bool    `json:"enabled"`
 	// OllamaVersion pins this machine to another Ollama version than the fleet's, to try a new one on a test machine first (its GPU detection as a system service has to be checked by hand, see README-FLOTTE.md).
 	OllamaVersion *string `json:"ollamaVersion"`
+	// Parallel is Ollama's OLLAMA_NUM_PARALLEL on this machine (1 to 8; absent = the script's default 2). Memory grows with parallel x context, so a long context on a 48 GB Mac needs 1 (Qwen4 with 256k, 04.12.2026).
+	Parallel *int `json:"parallel"`
 }
 
 // Config is the `fleet` block of the aiaas-deployment inventory, unchanged (env FLEET).
@@ -113,6 +115,9 @@ func ParseConfig(fleetJSON, wgJSON string) (Config, WireGuard, error) {
 		if o.OllamaVersion != nil && !ollamaVersionRE.MatchString(*o.OllamaVersion) {
 			return c, w, fmt.Errorf("fleet override %s: ollamaVersion %q is not x.y.z", serial, *o.OllamaVersion)
 		}
+		if o.Parallel != nil && (*o.Parallel < 1 || *o.Parallel > 8) {
+			return c, w, fmt.Errorf("fleet override %s: parallel %d is not between 1 and 8", serial, *o.Parallel)
+		}
 		if o.Model != nil && IsStrata(*o.Model) {
 			if _, ok := strataModels[*o.Model]; !ok {
 				return c, w, fmt.Errorf("fleet override %s: %q is no strata model the fleet script knows (%s)", serial, *o.Model, strings.Join(StrataModels(), ", "))
@@ -171,6 +176,8 @@ type Assignment struct {
 	Weight       float64
 	Gate         string
 	Enabled      bool
+	// Parallel: 0 = the script's default.
+	Parallel int
 }
 
 var ollamaVersionRE = regexp.MustCompile(`^[0-9]+\.[0-9]+\.[0-9]+$`)
@@ -208,6 +215,9 @@ func (c Config) assignment(p Profile, serial, modelOverride string) Assignment {
 		}
 		if o.Enabled != nil {
 			a.Enabled = *o.Enabled
+		}
+		if o.Parallel != nil {
+			a.Parallel = *o.Parallel
 		}
 	}
 	if modelOverride != "" {

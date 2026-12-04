@@ -165,6 +165,24 @@ func TestOllamaVersionOverride(t *testing.T) {
 	}
 }
 
+func TestParallelOverride(t *testing.T) {
+	svc, _, _ := testService(t, func(c *Config) {
+		one := 1
+		c.Overrides["LONGCTX001"] = Override{Parallel: &one}
+	})
+	if r := join(t, svc, mac("LONGCTX001", key1, "a", 49152)); r.Profile.Parallel != 1 {
+		t.Fatalf("override: %d", r.Profile.Parallel)
+	}
+	if r := join(t, svc, mac("SERIAL0001", key2, "b", 49152)); r.Profile.Parallel != 0 {
+		t.Fatalf("default must stay absent (script default): %d", r.Profile.Parallel)
+	}
+	for _, bad := range []string{`{"overrides":{"X":{"parallel":0}}}`, `{"overrides":{"X":{"parallel":9}}}`} {
+		if _, _, err := ParseConfig(bad, ""); err == nil {
+			t.Fatalf("accepted %s", bad)
+		}
+	}
+}
+
 func TestNamesAndPool(t *testing.T) {
 	ctx := context.Background()
 	svc, _, _ := testService(t, func(c *Config) { c.Pool = "10.90.4.0/30" }) // two host addresses

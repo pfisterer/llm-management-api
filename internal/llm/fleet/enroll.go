@@ -64,6 +64,8 @@ type EnrollProfile struct {
 	Context      int    `json:"context"`
 	Gate         string `json:"gate"`
 	Enabled      bool   `json:"enabled"`
+	// Parallel is OLLAMA_NUM_PARALLEL; absent = the script's default (2).
+	Parallel int `json:"parallel,omitempty"`
 }
 
 // EnrollResponse is everything a machine needs for wg0.conf and its service.
@@ -345,7 +347,7 @@ func (s *Service) Enroll(ctx context.Context, req EnrollRequest) (EnrollResponse
 			ScriptBaseURL:  "https://" + s.cfg.EnrollHostname + "/scripts/",
 			OllamaVersion:  s.cfg.ollamaVersion(serial),
 			Profile: EnrollProfile{Name: a.Profile, Model: a.Model, WiredLimitMb: a.WiredLimitMb, Context: a.Context,
-				Gate: a.Gate, Enabled: a.Enabled},
+				Gate: a.Gate, Enabled: a.Enabled, Parallel: a.Parallel},
 		}
 		out.MachineSecret = secret
 		if IsStrata(a.Model) && mine.Transport != "direct" {
