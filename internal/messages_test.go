@@ -97,6 +97,14 @@ var singleLanguage = map[string]string{
 	"LiteLLM nicht erreichbar":                        "LibreChat; also the admin login",
 	"Key konnte nicht angelegt werden":                "LibreChat",
 	"Anmeldung bei LiteLLM fehlgeschlagen":            "the admin login",
+	// The chat's answer to a person without an LLM project (noLLMNotice): an assistant's answer in LibreChat, German like the chat.
+	"Für den Chat fehlt noch ein LLM-Projekt.": "LibreChat: the notice without an LLM project",
+	" Das automatische LLM-Projekt wurde abgelehnt; im Self-Service-Portal lässt es sich unter „Sprachmodelle“ mit „wieder automatisch anlegen“ erneut einrichten.": "LibreChat: the notice without an LLM project",
+	" Ohne Antrag gibt es dafür keine LLM-Tokens; ein Projekt mit LLM-Tokens lässt sich im Self-Service-Portal beantragen.":                                         "LibreChat: the notice without an LLM project",
+	" Es lässt sich im Self-Service-Portal anlegen.": "LibreChat: the notice without an LLM project",
+	" Das automatische LLM-Projekt wurde abgelehnt; im Portal lässt es sich unter „Sprachmodelle“ mit „wieder automatisch anlegen“ erneut einrichten: ": "LibreChat: the notice without an LLM project",
+	" Ohne Antrag gibt es dafür keine LLM-Tokens; ein Projekt mit LLM-Tokens lässt sich im Portal beantragen: ":                                         "LibreChat: the notice without an LLM project",
+	" Hier mit einem Klick anlegen: ": "LibreChat: the notice without an LLM project",
 }
 
 var (

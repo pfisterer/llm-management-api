@@ -56,8 +56,10 @@ func TestChatExchange(t *testing.T) {
 	if code, _ := post("{{LIBRECHAT_USER_OPENIDID}}", "admin@dhbw.de", plain); code != 401 {
 		t.Errorf("placeholder: %d", code)
 	}
-	if code, body := post("sub-x", "other@dhbw.de", plain); code != 403 || !strings.Contains(body, "Kein Projekt mit LLM-Tokens") {
-		t.Errorf("no project: %d %s", code, body)
+	// No project: the chat gets the notice as the assistant's answer, the gateway is not called.
+	gotAuth = ""
+	if code, body := post("sub-x", "other@dhbw.de", plain); code != 200 || !strings.Contains(body, "Für den Chat fehlt noch ein LLM-Projekt.") || !strings.Contains(body, `"chat.completion"`) || gotAuth != "" {
+		t.Errorf("no project: %d %s (gateway %q)", code, body, gotAuth)
 	}
 	// The project's tokens are enough, also through a group; the chat key is in the project's team (with its limits) and has the project's key budget.
 	if code, body := post("sub-m", "member@dhbw.de", plain); code != 200 {
@@ -173,5 +175,64 @@ func TestChatExchangeIdentityBinding(t *testing.T) {
 	}
 	if _, ok := f.users["kc-sub-new"]; ok {
 		t.Errorf("user made for a foreign e-mail")
+	}
+}
+
+// Without an LLM project a streamed chat completion gets the notice as server-sent events (one chunk, usage of zeros when asked for, [DONE]) and the model is never called; other routes keep the 403 in OpenAI's error format.
+func TestChatNoLLMNotice(t *testing.T) {
+	called := false
+	gateway := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { called = true }))
+	defer gateway.Close()
+	ws := workspace.NewService(workspace.NewMemoryStore(), workspace.Config{}, func(context.Context) ([]workspace.Running, error) { return nil, nil })
+	_, srv := newFakeLite(t)
+	h := ChatRouter(ChatOptions{
+		Access: accessFor(t, &roleprovider.Mock{}, nil, nil), Keys: keys.NewService(litellm.New(srv.URL, "master", 5*time.Second), 5, keys.KeyBudget{Share: 0.05, Window: "4h"}),
+		Quota:   LLMQuota{BaseModels: []string{"chat-default"}, Projects: ws, SelfServiceURL: "https://portal.example"},
+		Gateway: gateway.URL, MasterKey: "master", Token: "chat-secret", Log: zap.NewNop().Sugar(),
+	})
+	call := func(method, path, body string) *httptest.ResponseRecorder {
+		r := httptest.NewRequest(method, path, strings.NewReader(body))
+		r.Header.Set("Authorization", "Bearer chat-secret")
+		r.Header.Set("X-Librechat-User-Openid", "sub-x")
+		r.Header.Set("X-Librechat-User-Email", "x@dhbw.de")
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, r)
+		return rec
+	}
+	rec := call("POST", "/v1/chat/completions", `{"model":"chat-default","stream":true,"stream_options":{"include_usage":true},"messages":[{"role":"user","content":"hallo"}]}`)
+	events := strings.Split(strings.TrimSpace(rec.Body.String()), "\n\n")
+	if rec.Code != 200 || !strings.HasPrefix(rec.Header().Get("Content-Type"), "text/event-stream") || len(events) != 3 {
+		t.Fatalf("stream: %d %q %q", rec.Code, rec.Header().Get("Content-Type"), rec.Body.String())
+	}
+	if !strings.Contains(events[0], `"delta":{"content":"Für den Chat fehlt noch ein LLM-Projekt. Hier mit einem Klick anlegen: https://portal.example/?llm-auto-project=1","role":"assistant"}`) || !strings.Contains(events[0], `"finish_reason":"stop"`) || !strings.Contains(events[0], `"model":"chat-default"`) {
+		t.Errorf("chunk: %s", events[0])
+	}
+	if !strings.Contains(events[1], `"choices":[]`) || !strings.Contains(events[1], `"total_tokens":0`) || events[2] != "data: [DONE]" {
+		t.Errorf("end: %q", events[1:])
+	}
+	if rec := call("POST", "/v1/chat/completions", `{"model":"chat-default","stream":true,"messages":[]}`); strings.Count(rec.Body.String(), "data: ") != 2 {
+		t.Errorf("without include_usage: %s", rec.Body.String())
+	}
+	if rec := call("GET", "/v1/models", ""); rec.Code != http.StatusForbidden || !strings.Contains(rec.Body.String(), "Kein Projekt mit LLM-Tokens") {
+		t.Errorf("models: %d %s", rec.Code, rec.Body.String())
+	}
+	if called {
+		t.Error("the gateway was called")
+	}
+}
+
+func TestNoLLMNoticeLinks(t *testing.T) {
+	for _, tc := range []struct{ base, reason, want string }{
+		{"https://p.example/", "", "Hier mit einem Klick anlegen: https://p.example/?llm-auto-project=1"},
+		{"https://p.example/app?x=1", "", "https://p.example/app?llm-auto-project=1&x=1"},
+		{"https://p.example", autoProjectDeclined, "„Sprachmodelle“ mit „wieder automatisch anlegen“ erneut einrichten: https://p.example/?llm-auto-project=1"},
+		{"https://p.example/", autoProjectNoOffer, "im Portal beantragen: https://p.example/"},
+		{"", "", "Es lässt sich im Self-Service-Portal anlegen."},
+		{"", autoProjectNoOffer, "im Self-Service-Portal beantragen."},
+	} {
+		got := noLLMNotice(tc.base, tc.reason)
+		if !strings.HasSuffix(got, tc.want) || (tc.base == "" && strings.Contains(got, "http")) {
+			t.Errorf("%q %q: %q", tc.base, tc.reason, got)
+		}
 	}
 }

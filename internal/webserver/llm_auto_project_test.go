@@ -191,7 +191,9 @@ func TestAutoProjectOnChat(t *testing.T) {
 	f, srv := newFakeLite(t)
 	tree, treeSrv := newFakeTree(t, ws)
 	tree.answer("id-token-of-new", treeAnswer{status: http.StatusCreated, body: createdBody, person: "new@dhbw.de", node: "p_auto"})
-	quota := LLMQuota{DefaultRPM: 60, DefaultTPM: 200000, BaseModels: []string{"chat-default"}, Projects: ws}
+	tree.answer("id-token-of-declined", treeAnswer{status: http.StatusOK, body: declinedBody})
+	tree.answer("id-token-of-nooffer", treeAnswer{status: http.StatusOK, body: noOfferBody})
+	quota := LLMQuota{DefaultRPM: 60, DefaultTPM: 200000, BaseModels: []string{"chat-default"}, Projects: ws, SelfServiceURL: "https://portal.example/"}
 	k := keys.NewService(litellm.New(srv.URL, "master", 5*time.Second), 5, keys.KeyBudget{Share: 0.05, Window: "4h"})
 	h := ChatRouter(ChatOptions{Access: accessFor(t, &roleprovider.Mock{}, nil, nil), Keys: k, Quota: quota, Gateway: gateway.URL, MasterKey: "master", Token: "chat-secret", Log: zap.NewNop().Sugar(),
 		AutoProject: NewLLMAutoProject(LLMAutoProjectOptions{URL: treeSrv.URL, Wait: 3 * time.Second, Poll: 20 * time.Millisecond, Quota: quota, Keys: k})})
@@ -207,14 +209,22 @@ func TestAutoProjectOnChat(t *testing.T) {
 		h.ServeHTTP(rec, r)
 		return rec.Code, rec.Body.String()
 	}
-	if code, body := post("sub-o", "other@dhbw.de", ""); code != http.StatusForbidden || !strings.Contains(body, "Kein Projekt mit LLM-Tokens") {
+	const notice = "Für den Chat fehlt noch ein LLM-Projekt. Hier mit einem Klick anlegen: https://portal.example/?llm-auto-project=1"
+	if code, body := post("sub-o", "other@dhbw.de", ""); code != http.StatusOK || !strings.Contains(body, notice) {
 		t.Errorf("without an ID token: %d %s", code, body)
 	}
-	if code, body := post("sub-p", "placeholder@dhbw.de", "{{LIBRECHAT_OPENID_ID_TOKEN}}"); code != http.StatusForbidden {
+	if code, body := post("sub-p", "placeholder@dhbw.de", "{{LIBRECHAT_OPENID_ID_TOKEN}}"); code != http.StatusOK || !strings.Contains(body, notice) {
 		t.Errorf("placeholder: %d %s", code, body)
 	}
 	if n := tree.total(); n != 0 {
 		t.Errorf("tree asked %d times without a token", n)
+	}
+	// With the tree's answer known, the notice tells declined and no offer apart.
+	if code, body := post("sub-d", "declined@dhbw.de", "id-token-of-declined"); code != http.StatusOK || !strings.Contains(body, "wieder automatisch anlegen") || !strings.Contains(body, "https://portal.example/?llm-auto-project=1") {
+		t.Errorf("declined: %d %s", code, body)
+	}
+	if code, body := post("sub-f", "nooffer@dhbw.de", "id-token-of-nooffer"); code != http.StatusOK || !strings.Contains(body, "beantragen: https://portal.example/\"") {
+		t.Errorf("no offer: %d %s", code, body)
 	}
 	if code, body := post("sub-n", "new@dhbw.de", "id-token-of-new"); code != http.StatusOK {
 		t.Fatalf("with the ID token: %d %s", code, body)

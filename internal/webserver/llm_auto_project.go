@@ -99,9 +99,9 @@ func (a *LLMAutoProject) Grant(ctx context.Context, bearer string, p keys.Person
 		// Detached from the request, bounded: the shared call must not die with whichever request started it.
 		cctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), a.o.Wait+30*time.Second)
 		defer cancel()
-		g, ok := a.grant(cctx, bearer, p, tokens)
+		g, ok, why := a.grant(cctx, bearer, p, tokens)
 		if !ok {
-			a.quiet.Set(p.Email, "")
+			a.quiet.Set(p.Email, why)
 		}
 		return result{g, ok}, nil
 	})
@@ -109,7 +109,17 @@ func (a *LLMAutoProject) Grant(ctx context.Context, bearer string, p keys.Person
 	return r.g, r.ok
 }
 
-func (a *LLMAutoProject) grant(ctx context.Context, bearer string, p keys.Person, tokens []string) (keys.Grant, bool) {
+// Reason is the tree's last answer for the person while they are not asked again (declined or no_offer); "" when there is none (never asked, an error, a project that did not arrive, or the quiet time is over).
+func (a *LLMAutoProject) Reason(email string) string {
+	if a == nil {
+		return ""
+	}
+	why, _ := a.quiet.Get(email)
+	return why
+}
+
+// grant asks the tree; why is its answer when it gave nothing (declined, no_offer), "" otherwise.
+func (a *LLMAutoProject) grant(ctx context.Context, bearer string, p keys.Person, tokens []string) (keys.Grant, bool, string) {
 	var ans autoProjectAnswer
 	status, err := httpx.Do(ctx, a.o.HTTP, httpx.Request{
 		Method: http.MethodPost,
@@ -124,16 +134,16 @@ func (a *LLMAutoProject) grant(ctx context.Context, bearer string, p keys.Person
 		} else {
 			a.o.Log.Warnw("llm auto project: the budget tree not reachable", "email", p.Email, "error", err)
 		}
-		return keys.Grant{}, false
+		return keys.Grant{}, false, ""
 	}
 	switch ans.Status {
 	case autoProjectCreated, autoProjectExists:
 	case autoProjectDeclined, autoProjectNoOffer:
 		a.o.Log.Infow("llm auto project: none", "email", p.Email, "status", ans.Status)
-		return keys.Grant{}, false
+		return keys.Grant{}, false, ans.Status
 	default:
 		a.o.Log.Warnw("llm auto project: unknown answer of the budget tree", "email", p.Email, "status", ans.Status)
-		return keys.Grant{}, false
+		return keys.Grant{}, false, ""
 	}
 	node := ""
 	if ans.Project != nil {
@@ -143,12 +153,12 @@ func (a *LLMAutoProject) grant(ctx context.Context, bearer string, p keys.Person
 	g, ok := a.await(ctx, tokens)
 	if !ok {
 		a.o.Log.Warnw("llm auto project: the project did not arrive here in time", "email", p.Email, "project", node, "waited", a.o.Wait.String())
-		return keys.Grant{}, false
+		return keys.Grant{}, false, ""
 	}
 	pool, found := a.poolOf(ctx, node, g)
 	if !found {
 		// Some pool of theirs arrived, not (yet) the tree's project: the person may draw from it, the default stays as the key service picks it.
-		return g, true
+		return g, true, ""
 	}
 	if err := a.o.Keys.SyncTeam(ctx, pool); err != nil {
 		a.o.Log.Warnw("llm auto project: team not brought in step now (the budget sync will)", "email", p.Email, "llm_project", pool.Slug, "error", err)
@@ -158,7 +168,7 @@ func (a *LLMAutoProject) grant(ctx context.Context, bearer string, p keys.Person
 	} else if set {
 		a.o.Log.Infow("llm auto project: default project set", "email", p.Email, "llm_project", pool.Slug)
 	}
-	return g, true
+	return g, true, ""
 }
 
 // await reads the person's grant until it has a pool, at most Wait.

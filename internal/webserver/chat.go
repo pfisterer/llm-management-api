@@ -220,8 +220,13 @@ func (ex *chatExchange) serve(w http.ResponseWriter, r *http.Request) {
 	if strings.Contains(idToken, "{{") {
 		idToken = "" // not filled in by LibreChat
 	}
-	key, status, msg := ex.key(r.Context(), p, idToken)
+	key, status, msg, noLLM := ex.key(r.Context(), p, idToken)
 	if key == "" {
+		if noLLM && chatBody != nil {
+			// LibreChat shows an error only as a box with the bare text, the link not clickable; an answer of the assistant is rendered as Markdown, with the link, and stays in the conversation.
+			writeChatNotice(w, chatBody, noLLMNotice(ex.o.Quota.SelfServiceURL, ex.o.AutoProject.Reason(p.Email)))
+			return
+		}
 		chatError(w, status, msg)
 		return
 	}
@@ -291,16 +296,17 @@ func (ex *chatExchange) record(a served.Record, h http.Header) {
 	}()
 }
 
-// key returns the person's chat key, or a status and message for the chat. idToken, when LibreChat sends one, is the person's own sign-in, with which a person without any LLM pool gets their personal LLM project (ChatOptions.AutoProject).
-func (ex *chatExchange) key(ctx context.Context, p keys.Person, idToken string) (string, int, string) {
+// key returns the person's chat key, or a status and message for the chat; noLLM = refused only because the person has no LLM pool. idToken, when LibreChat sends one, is the person's own sign-in, with which a person without any LLM pool gets their personal LLM project (ChatOptions.AutoProject).
+func (ex *chatExchange) key(ctx context.Context, p keys.Person, idToken string) (string, int, string, bool) {
 	uid := p.UserID()
 	if email, ok := ex.ok.Get(uid); ok && email == p.Email {
-		return keys.ChatKey(ex.o.MasterKey, uid), 0, ""
+		return keys.ChatKey(ex.o.MasterKey, uid), 0, "", false
 	}
 
 	type answer struct {
 		key, msg string
 		status   int
+		noLLM    bool
 	}
 	// Detached from the request: the shared call must not die with whichever
 	// request happened to start it.
@@ -325,7 +331,7 @@ func (ex *chatExchange) key(ctx context.Context, p keys.Person, idToken string) 
 		}
 		if status != 0 {
 			// LibreChat shows it as it is: German, like the chat's other answers.
-			return answer{status: status, msg: why.String()}, nil
+			return answer{status: status, msg: why.String(), noLLM: status == http.StatusForbidden}, nil
 		}
 		key, err := ex.o.Keys.EnsureChatKey(cctx, p, g, ex.o.MasterKey)
 		if err != nil {
@@ -336,7 +342,7 @@ func (ex *chatExchange) key(ctx context.Context, p keys.Person, idToken string) 
 		return answer{key: key}, nil
 	})
 	a := v.(answer)
-	return a.key, a.status, a.msg
+	return a.key, a.status, a.msg, a.noLLM
 }
 
 // chatError answers in OpenAI's error format — that is how LibreChat shows the
