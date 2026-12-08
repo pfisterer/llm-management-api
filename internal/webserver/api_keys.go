@@ -6,6 +6,7 @@ import (
 	"net/http"
 
 	"github.com/gin-gonic/gin"
+	"github.com/pfisterer/cloud-self-service-golib/authn"
 	"github.com/pfisterer/cloud-self-service-golib/msg"
 	"github.com/pfisterer/cloud-self-service-golib/page"
 	"github.com/pfisterer/llm-management-api/internal/llm/keys"
@@ -39,8 +40,20 @@ type DefaultProjectResponse struct {
 
 // person and grant (pools) of the caller; false (and an answer) when they may not use the LLM.
 func (s *Server) personAndGrant(c *gin.Context) (keys.Person, keys.Grant, bool) {
+	return s.personAndGrantWith(c, false)
+}
+
+// personAndGrantWith is personAndGrant; with auto, a caller without any pool who signed in themself gets their personal LLM project first (LLMAutoProject), with the sign-in of this request.
+func (s *Server) personAndGrantWith(c *gin.Context, auto bool) (keys.Person, keys.Grant, bool) {
 	cl := caller(c)
 	g, status, why := s.quota.GrantFor(c.Request.Context(), cl.Tokens)
+	if status == http.StatusForbidden && auto {
+		if bearer, ok := ownSignIn(c, cl); ok {
+			if got, ok := s.auto.Grant(c.Request.Context(), bearer, keys.Person{Subject: cl.Subject, Email: cl.Email}, cl.Tokens); ok {
+				g, status = got, 0
+			}
+		}
+	}
 	if status != 0 {
 		code := map[int]string{http.StatusForbidden: "no_quota", http.StatusServiceUnavailable: "unavailable"}[status]
 		abort(c, status, code, why)
@@ -48,6 +61,15 @@ func (s *Server) personAndGrant(c *gin.Context) (keys.Person, keys.Grant, bool) 
 	}
 	p, ok := s.keyPerson(c)
 	return p, g, ok
+}
+
+// ownSignIn is the bearer of a caller who signed in themself (the ID token the self-service BFF forwards): not an API token (aiaas_…, which the budget tree does not take), not a workspace, not an admin acting on somebody's behalf (whose token would name the admin), and with a sub.
+func ownSignIn(c *gin.Context, cl Caller) (string, bool) {
+	if cl.Actor != "" || cl.ViaAPIToken || cl.ViaWorkspace || cl.Subject == "" {
+		return "", false
+	}
+	bearer, ok := authn.CutBearerPrefix(c.GetHeader("Authorization"))
+	return bearer, ok && bearer != ""
 }
 
 // notEligible answers a project the caller may not draw LLM tokens from.
@@ -142,7 +164,7 @@ func (s *Server) listKeys(c *gin.Context) {
 //	@Failure		409	{object}	ErrorResponse
 //	@Router			/v1/keys [post]
 func (s *Server) createKey(c *gin.Context) {
-	p, g, ok := s.personAndGrant(c)
+	p, g, ok := s.personAndGrantWith(c, true)
 	if !ok {
 		return
 	}

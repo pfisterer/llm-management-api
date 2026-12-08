@@ -3,6 +3,7 @@ package app
 import (
 	"strings"
 	"testing"
+	"time"
 )
 
 // validKeyConfig is the smallest configuration validate accepts (development mode, no role provider over HTTP, no GPU).
@@ -42,6 +43,13 @@ func TestValidateKeyLimits(t *testing.T) {
 		{"unbounded token lifetime", func(c *Config) { c.APITokenMaxTTLHours = 0 }, "API_TOKEN_MAX_TTL_HOURS"},
 		{"default lifetime above the maximum", func(c *Config) { c.APITokenTTLHours = 9000 }, "API_TOKEN_TTL_HOURS"},
 		{"no default lifetime", func(c *Config) { c.APITokenTTLHours = 0 }, "API_TOKEN_TTL_HOURS"},
+		{"budget tree", func(c *Config) {
+			c.BudgetTreeAPIURL, c.LLMAutoProjectWait = "https://api.cloud.example", 20*time.Second
+		}, ""},
+		{"budget tree without scheme", func(c *Config) { c.BudgetTreeAPIURL, c.LLMAutoProjectWait = "api.cloud.example", 20*time.Second }, "BUDGET_TREE_API_URL"},
+		{"auto project wait too long", func(c *Config) { c.BudgetTreeAPIURL, c.LLMAutoProjectWait = "https://api.cloud.example", 2*time.Minute }, "LLM_AUTO_PROJECT_WAIT_SECONDS"},
+		{"webhook secret", func(c *Config) { c.ProjectWebhookSecret = strings.Repeat("s", 32) }, ""},
+		{"webhook secret too short", func(c *Config) { c.ProjectWebhookSecret = "short" }, "PROJECT_WEBHOOK_SECRET"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

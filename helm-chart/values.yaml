@@ -44,6 +44,8 @@ secrets:
   treeApiToken: ""
   # Server-side applications that fetch their LLM key with their own token (POST /v1/apps/{app}/key), as JSON: {"overleaf": {"token": "<at least 32 characters>", "projects": ["p_…"]}}; the projects are nodes of the budget tree whose LLM tokens the app's key spends. With "user_keys": true the app may fetch a person's key instead (POST /v1/apps/{app}/user-key), spending that person's LLM tokens; projects are then optional. Empty = off.
   appKeys: ""
+  # Bearer token of the budget tree's "project changed" webhook (POST /v1/hooks/project-changed), the same value as llmProjectWebhook.secret of openstack-management-api, at least 32 characters; empty = route off.
+  projectWebhookSecret: ""
   # Token LibreChat sends to the chat exchange (:8089) as its API key; empty = the exchange refuses every request.
   chatExchangeToken: ""
   # LibreChat's JWT_SECRET: the chat UI's side channel (:8093, /dhbw-chat/api/) checks LibreChat's access tokens with it; empty = the side channel refuses every request.
@@ -96,6 +98,9 @@ config:
   llmDollarsPerMTokens: "0.5"
   llmKeyBudgetWindow: 4h
   selfServiceUrl: ""
+  # The budget tree's API (openstack-management-api, without /v1): a person without any LLM pool gets their personal LLM project there (POST /v1/areas/llm/auto-project, with their own sign-in) when they create an API key, an app with oidc_client_id fetches their key or they chat; empty = off. llmAutoProjectWaitSeconds is how long such a request waits for the project to arrive here (1 to 60).
+  budgetTreeApiUrl: ""
+  llmAutoProjectWaitSeconds: 20
 
 # Usage profiles of the LLM gateway for the budget tree's resource estimator (GET /v1/usage-profiles, with the tree's token): every intervalHours the spend logs of the last days are aggregated per model alias in LiteLLM's database (secrets.usageProfilesDbConnectionString), so only the distributions reach the service; one read-only query, at most queryTimeoutSeconds, with one connection that is not kept. minKeys distinct keys an alias or figure needs. Off by default; on, it also needs the tree's token and the connection string.
 usageProfiles:

@@ -37,7 +37,9 @@ type ChatOptions struct {
 	Served served.Store
 	// Deployments, optional, gives the answering deployment's context (model_info.max_input_tokens/max_output_tokens, found by x-litellm-model-id) to the record.
 	Deployments DeploymentSource
-	Log    *zap.SugaredLogger
+	// AutoProject gets a person without any LLM pool their personal LLM project (LLMAutoProject), with the person's ID token LibreChat sends in X-LibreChat-User-Id-Token (librechat.yaml: {{LIBRECHAT_OPENID_ID_TOKEN}}, which LibreChat fills only with OPENID_REUSE_TOKENS); nil, or no such header, = as before.
+	AutoProject *LLMAutoProject
+	Log         *zap.SugaredLogger
 }
 
 // chatKeyTTL is how long a person's access and key count as checked. Every expiry asks the projects again — not only when the key is created, or whoever left their project would keep chatting as long as the key exists.
@@ -110,6 +112,8 @@ const (
 	hdrLCConversation = "X-Librechat-Conversation-Id"
 	hdrLCMessage      = "X-Librechat-Message-Id"
 	hdrLCParent       = "X-Librechat-Parent-Message-Id"
+	// hdrLCIDToken is the person's Keycloak ID token from LibreChat's sign-in ({{LIBRECHAT_OPENID_ID_TOKEN}}), only for asking the budget tree for their personal LLM project (ChatOptions.AutoProject); never passed on to LiteLLM.
+	hdrLCIDToken = "X-Librechat-User-Id-Token"
 )
 
 type chatExchange struct {
@@ -212,13 +216,17 @@ func (ex *chatExchange) serve(w http.ResponseWriter, r *http.Request) {
 	}
 
 	p := keys.Person{Subject: sub, Email: email}
-	key, status, msg := ex.key(r.Context(), p)
+	idToken := strings.TrimSpace(r.Header.Get(hdrLCIDToken))
+	if strings.Contains(idToken, "{{") {
+		idToken = "" // not filled in by LibreChat
+	}
+	key, status, msg := ex.key(r.Context(), p, idToken)
 	if key == "" {
 		chatError(w, status, msg)
 		return
 	}
 	answer := ex.answerOf(r, chatBody)
-	for _, h := range []string{"Authorization", "X-Librechat-User-Openid", "X-Librechat-User-Email", hdrLCUser, hdrLCConversation, hdrLCMessage, hdrLCParent} {
+	for _, h := range []string{"Authorization", "X-Librechat-User-Openid", "X-Librechat-User-Email", hdrLCIDToken, hdrLCUser, hdrLCConversation, hdrLCMessage, hdrLCParent} {
 		r.Header.Del(h)
 	}
 	r.Header.Set("Authorization", "Bearer "+key)
@@ -283,8 +291,8 @@ func (ex *chatExchange) record(a served.Record, h http.Header) {
 	}()
 }
 
-// key returns the person's chat key, or a status and message for the chat.
-func (ex *chatExchange) key(ctx context.Context, p keys.Person) (string, int, string) {
+// key returns the person's chat key, or a status and message for the chat. idToken, when LibreChat sends one, is the person's own sign-in, with which a person without any LLM pool gets their personal LLM project (ChatOptions.AutoProject).
+func (ex *chatExchange) key(ctx context.Context, p keys.Person, idToken string) (string, int, string) {
 	uid := p.UserID()
 	if email, ok := ex.ok.Get(uid); ok && email == p.Email {
 		return keys.ChatKey(ex.o.MasterKey, uid), 0, ""
@@ -297,7 +305,8 @@ func (ex *chatExchange) key(ctx context.Context, p keys.Person) (string, int, st
 	// Detached from the request: the shared call must not die with whichever
 	// request happened to start it.
 	v, _, _ := ex.group.Do(uid+"\n"+p.Email, func() (any, error) {
-		cctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+		// 30 s for the keys, plus the wait for a personal LLM project to arrive (LLMAutoProject).
+		cctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 90*time.Second)
 		defer cancel()
 		// Sub and e-mail come as claims from LibreChat; they must be one person's, or one could spend another's pool under their own e-mail's projects, or the other way round.
 		if err := ex.o.Keys.CheckIdentity(cctx, p); errors.Is(err, keys.ErrIdentityMismatch) {
@@ -307,7 +316,13 @@ func (ex *chatExchange) key(ctx context.Context, p keys.Person) (string, int, st
 			ex.o.Log.Errorw("chat: identity not checked", "user", uid, "error", err)
 			return answer{status: http.StatusBadGateway, msg: "LiteLLM nicht erreichbar"}, nil
 		}
-		g, status, why := ex.o.Quota.GrantFor(cctx, ex.o.Access.Who(cctx, p.Email).Tokens)
+		tokens := ex.o.Access.Who(cctx, p.Email).Tokens
+		g, status, why := ex.o.Quota.GrantFor(cctx, tokens)
+		if status == http.StatusForbidden {
+			if auto, ok := ex.o.AutoProject.Grant(cctx, idToken, p, tokens); ok {
+				g, status = auto, 0
+			}
+		}
 		if status != 0 {
 			// LibreChat shows it as it is: German, like the chat's other answers.
 			return answer{status: status, msg: why.String()}, nil

@@ -71,16 +71,16 @@ func (r *realm) idToken(t *testing.T, key *rsa.PrivateKey, over map[string]any) 
 }
 
 // oidcUserKeyServer is userKeyServer with overleaf bound to its client: a person's key only against their ID token.
-func oidcUserKeyServer(t *testing.T, r *realm) (http.Handler, *fakeLite) {
+func oidcUserKeyServer(t *testing.T, r *realm, mods ...func(*Options)) (http.Handler, *fakeLite) {
 	t.Helper()
 	v, err := oidcauth.New(oidcauth.Config{IssuerURL: oidcTestIssuer, ClientID: oidcTestClient, JWKSURL: r.jwks, ExpiryLeeway: 30 * time.Second}, zap.NewNop().Sugar())
 	if err != nil {
 		t.Fatal(err)
 	}
-	return userKeyServer(t, func(o *Options) {
+	return userKeyServer(t, append([]func(*Options){func(o *Options) {
 		o.Apps["overleaf"] = AppConfig{Token: appTok, UserKeys: true, OIDCClientID: oidcTestClient}
 		o.AppVerifiers = map[string]TokenVerifier{"overleaf": v}
-	})
+	}}, mods...)...)
 }
 
 func userKeyBody(user, sub, idToken string) string {

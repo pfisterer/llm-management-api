@@ -18,6 +18,7 @@ import (
 	"github.com/pfisterer/llm-management-api/internal/llm/fleet"
 	"github.com/pfisterer/llm-management-api/internal/llm/keys"
 	"go.uber.org/zap"
+	"golang.org/x/time/rate"
 )
 
 // TokenVerifier is the part of oidcauth.Verifier the middleware needs.
@@ -69,7 +70,13 @@ type Options struct {
 	Apps map[string]AppConfig
 	// AppVerifiers check the ID tokens of the apps with oidc_client_id, one per app, each with the app's client as audience; an app with oidc_client_id and no verifier gets no person's key (503).
 	AppVerifiers map[string]TokenVerifier
-	Log          *zap.SugaredLogger
+	// AutoProject gets a person without any LLM pool their personal LLM project when they create an API key or an app fetches their key (LLMAutoProject); nil = off.
+	AutoProject *LLMAutoProject
+	// ProjectWebhookSecret is the bearer token of the budget tree's "project changed" webhook (POST /v1/hooks/project-changed); empty, or OnProjectChanged nil, = route off.
+	ProjectWebhookSecret string
+	// OnProjectChanged runs in the background for every call of the webhook: the budget sync of the project's team and a pass (BudgetSync.ProjectChanged).
+	OnProjectChanged func(node, kind string)
+	Log              *zap.SugaredLogger
 }
 
 type Server struct {
@@ -103,6 +110,10 @@ type Server struct {
 	appVerifiers map[string]TokenVerifier
 	appLim       *appLimits
 	userKeyLim   *appLimits
+	auto         *LLMAutoProject
+	hookSecret   string
+	onProject    func(node, kind string)
+	hookLim      *rate.Limiter
 	log          *zap.SugaredLogger
 }
 
@@ -117,7 +128,8 @@ func New(o Options) *Server {
 	}
 	return &Server{probes: probes, tokens: tokens, devMode: o.DevMode, devUser: strings.ToLower(strings.TrimSpace(o.DevAuthUser)), version: o.Version, swagger: o.SwaggerJSON, chatURL: o.ChatURL, apiURL: o.APIURL, adminUI: o.AdminUIURL,
 		verifier: o.Verifier, access: o.Access, keys: o.Keys, quota: o.Quota, master: o.MasterKey, gateway: o.Gateway, treeTok: o.TreeToken, profiles: o.Profiles, onTree: o.OnTreeChange,
-		fleet: o.Fleet, health: o.Health, material: o.Material, aliases: o.Aliases, gpu: o.GPU, usage: o.Usage, ws: o.Workspaces, apps: o.Apps, appVerifiers: o.AppVerifiers, appLim: newAppLimits(), userKeyLim: newUserKeyLimits(), log: o.Log}
+		fleet: o.Fleet, health: o.Health, material: o.Material, aliases: o.Aliases, gpu: o.GPU, usage: o.Usage, ws: o.Workspaces, apps: o.Apps, appVerifiers: o.AppVerifiers, appLim: newAppLimits(), userKeyLim: newUserKeyLimits(),
+		auto: o.AutoProject, hookSecret: o.ProjectWebhookSecret, onProject: o.OnProjectChanged, hookLim: newHookLimit(), log: o.Log}
 }
 
 // MaxRequestBodyBytes bounds a request body on the API's listener (ginweb.LimitRequestBody: 413 where the request announces more, a failed read where it does not). The largest JSON body, a project with its settings or a batch job, is a few kilobytes.
@@ -219,6 +231,11 @@ func (s *Server) Router() *gin.Engine {
 		if s.access != nil && s.quota.Projects != nil {
 			r.POST("/v1/apps/:app/user-key", ginweb.DisableCaching(), s.createAppUserKey)
 		}
+	}
+
+	if s.hookSecret != "" && s.onProject != nil {
+		// "Project changed" from the budget tree (project_webhook.go), with a secret of its own.
+		r.POST("/v1/hooks/project-changed", ginweb.DisableCaching(), s.projectChanged)
 	}
 
 	if s.treeTok != "" {

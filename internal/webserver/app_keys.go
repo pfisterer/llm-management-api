@@ -293,7 +293,14 @@ func (s *Server) createAppUserKey(c *gin.Context) {
 			return
 		}
 	}
-	g, status, why := s.quota.GrantFor(ctx, s.access.Who(ctx, email).Tokens)
+	tokens := s.access.Who(ctx, email).Tokens
+	g, status, why := s.quota.GrantFor(ctx, tokens)
+	// No pool yet: with the person's ID token of the app's client (checked above), the budget tree may create their personal LLM project (LLMAutoProject); the app token alone never asks for one.
+	if status == http.StatusForbidden && app.OIDCClientID != "" {
+		if auto, ok := s.auto.Grant(ctx, req.IDToken, p, tokens); ok {
+			g, status = auto, 0
+		}
+	}
 	if status >= 500 {
 		s.log.Errorw("app user key: projects not readable", "app", name, "reason", why.String())
 		abortMachine(c, http.StatusServiceUnavailable, "unavailable", why.String())

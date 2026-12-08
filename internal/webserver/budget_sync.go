@@ -7,9 +7,11 @@ import (
 	"time"
 
 	"go.uber.org/zap"
+	"golang.org/x/sync/singleflight"
 
 	"github.com/pfisterer/cloud-self-service-golib/promtext"
 	"github.com/pfisterer/llm-management-api/internal/access"
+	"github.com/pfisterer/llm-management-api/internal/cluster/workspace"
 	"github.com/pfisterer/llm-management-api/internal/llm/keys"
 	"github.com/pfisterer/llm-management-api/internal/llm/litellm"
 	"github.com/pfisterer/llm-management-api/internal/platform/background"
@@ -25,6 +27,8 @@ type BudgetSync struct {
 	Log      *zap.SugaredLogger
 
 	nudge chan struct{}
+	// teams folds the webhook's team syncs per project (ProjectChanged).
+	teams *singleflight.Group
 	// last is what the last complete pass counted, for the metrics (WriteMetrics); made by NewBudgetSync.
 	last *lastPass
 }
@@ -43,6 +47,7 @@ type syncCounts struct {
 
 func NewBudgetSync(b BudgetSync) *BudgetSync {
 	b.nudge = make(chan struct{}, 1)
+	b.teams = &singleflight.Group{}
 	b.last = &lastPass{}
 	return &b
 }
@@ -53,6 +58,35 @@ func (b *BudgetSync) Nudge() {
 	case b.nudge <- struct{}{}:
 	default:
 	}
+}
+
+// ProjectChanged is the budget tree's "project changed" webhook for node (a tree node, p_…): it never blocks. In the background, unless the project was deleted, the team of the node's project is brought in step at once (keys.SyncTeam, as SyncTeams does on a pass), then a pass is nudged, which also moves keys and deletes the team of a project that is gone. A project the tree has not pushed here yet has no team to sync; its push nudges a pass of its own. Calls for a project whose sync still runs are folded into it.
+func (b *BudgetSync) ProjectChanged(node, kind string) {
+	if kind == ProjectDeleted || b.Quota.Projects == nil {
+		b.Nudge()
+		return
+	}
+	go func() {
+		defer b.Nudge()
+		_, _, _ = b.teams.Do(node, func() (any, error) {
+			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+			defer cancel()
+			lp, found, err := b.Quota.Projects.LLMPoolOfNode(ctx, node)
+			if err != nil {
+				b.Log.Warnw("budget sync: project of the webhook not readable", "project", node, "error", err)
+				return nil, nil
+			}
+			if !found {
+				b.Log.Debugw("budget sync: project of the webhook not here (yet)", "project", node)
+				return nil, nil
+			}
+			pool := b.Quota.toPools([]workspace.LLMPool{lp})[0]
+			if err := b.Keys.SyncTeam(ctx, pool); err != nil {
+				b.Log.Warnw("budget sync: team of the webhook's project not in step", "project", node, "llm_project", pool.Slug, "error", err)
+			}
+			return nil, nil
+		})
+	}()
 }
 
 // Start passes right away, every Interval and after each nudge, until ctx ends (background loop budget_sync).

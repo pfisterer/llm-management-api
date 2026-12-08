@@ -475,9 +475,19 @@ func run(cfg Config, log *zap.SugaredLogger) error {
 	// The LLM pools come from the projects, which exist only with the GPU part.
 	var budgets *webserver.BudgetSync
 	onTree := func() {}
+	var onProject func(node, kind string)
 	if wsSvc != nil {
 		budgets = webserver.NewBudgetSync(webserver.BudgetSync{Lite: lite, Keys: keySvc, Access: accessSvc, Quota: quota, Interval: cfg.BudgetSyncInterval, Log: log})
 		onTree = budgets.Nudge
+		onProject = budgets.ProjectChanged
+	}
+	if cfg.ProjectWebhookSecret != "" && onProject == nil {
+		log.Warnw("PROJECT_WEBHOOK_SECRET set, but there are no projects here (GPU part off): the webhook stays off")
+	}
+	// The personal LLM project (concept of 08.12.2026, step 4): nil (off) without BUDGET_TREE_API_URL or projects.
+	autoProject := webserver.NewLLMAutoProject(webserver.LLMAutoProjectOptions{URL: cfg.BudgetTreeAPIURL, Wait: cfg.LLMAutoProjectWait, Quota: quota, Keys: keySvc, Log: log})
+	if autoProject != nil {
+		log.Infow("personal LLM project on", "budget_tree", cfg.BudgetTreeAPIURL)
 	}
 	// The usage profiles: LiteLLM's spend logs of the last days, aggregated per model alias in LiteLLM's database (only the distributions reach this process), computed now and then every USAGE_PROFILES_INTERVAL_HOURS (nightly), never per request.
 	var profiles *usageprofiles.Service
@@ -496,32 +506,35 @@ func run(cfg Config, log *zap.SugaredLogger) error {
 		profileReport = profiles
 	}
 	srv := webserver.New(webserver.Options{
-		DevMode:      cfg.DevMode,
-		DevAuthUser:  cfg.DevAuthUser,
-		Version:      strings.TrimSpace(generated_docs.Version),
-		SwaggerJSON:  generated_docs.SwaggerJSON,
-		ChatURL:      cfg.ChatURL,
-		APIURL:       cfg.APIURL,
-		MasterKey:    cfg.LiteLLMMasterKey,
-		Gateway:      cfg.LiteLLMGatewayURL,
-		AdminUIURL:   cfg.AdminUIURL,
-		Verifier:     verifier,
-		Probes:       probes,
-		Access:       accessSvc,
-		Keys:         keySvc,
-		Quota:        quota,
-		TreeToken:    cfg.TreeToken,
-		Apps:         cfg.Apps,
-		AppVerifiers: appVerifiers,
-		Profiles:     profileReport,
-		OnTreeChange: onTree,
-		Fleet:        fleetSvc,
-		Health:       webserver.LiteLLMHealth(lite),
-		Aliases:      aliasView,
-		Material:     fleet.Material{ProfileTemplate: cfg.ProfileTemplate, PackageDir: cfg.PackageDir, ReadmePath: cfg.Readme},
-		GPU:          gpuSvc,
-		Usage:        st.usage,
-		Workspaces:   wsSvc,
+		DevMode:              cfg.DevMode,
+		DevAuthUser:          cfg.DevAuthUser,
+		Version:              strings.TrimSpace(generated_docs.Version),
+		SwaggerJSON:          generated_docs.SwaggerJSON,
+		ChatURL:              cfg.ChatURL,
+		APIURL:               cfg.APIURL,
+		MasterKey:            cfg.LiteLLMMasterKey,
+		Gateway:              cfg.LiteLLMGatewayURL,
+		AdminUIURL:           cfg.AdminUIURL,
+		Verifier:             verifier,
+		Probes:               probes,
+		Access:               accessSvc,
+		Keys:                 keySvc,
+		Quota:                quota,
+		TreeToken:            cfg.TreeToken,
+		Apps:                 cfg.Apps,
+		AppVerifiers:         appVerifiers,
+		AutoProject:          autoProject,
+		ProjectWebhookSecret: cfg.ProjectWebhookSecret,
+		OnProjectChanged:     onProject,
+		Profiles:             profileReport,
+		OnTreeChange:         onTree,
+		Fleet:                fleetSvc,
+		Health:               webserver.LiteLLMHealth(lite),
+		Aliases:              aliasView,
+		Material:             fleet.Material{ProfileTemplate: cfg.ProfileTemplate, PackageDir: cfg.PackageDir, ReadmePath: cfg.Readme},
+		GPU:                  gpuSvc,
+		Usage:                st.usage,
+		Workspaces:           wsSvc,
 		Tokens: webserver.TokenOptions{
 			Service:    st.tokens,
 			TTL:        token.TTLPolicy{Default: time.Duration(cfg.APITokenTTLHours) * time.Hour, Max: time.Duration(cfg.APITokenMaxTTLHours) * time.Hour, AllowNever: cfg.APITokenAllowNeverExpires},
@@ -557,7 +570,7 @@ func run(cfg Config, log *zap.SugaredLogger) error {
 		{Addr: cfg.MachineBind, Handler: webserver.MachineRouter(fleetSvc, classifier, log, cfg.DevMode), ReadHeaderTimeout: 10 * time.Second},
 		// Chat exchange for LibreChat: takes identity headers from callers with the shared token (CHAT_EXCHANGE_TOKEN), and NetworkPolicy admits LibreChat only. No write timeout — a streamed answer of a large model can take minutes.
 		{Addr: cfg.ChatBind, Handler: webserver.ChatRouter(webserver.ChatOptions{Access: accessSvc, Keys: keySvc, Quota: quota,
-			Gateway: cfg.LiteLLMGatewayURL, MasterKey: cfg.LiteLLMMasterKey, Token: cfg.ChatExchangeToken, Served: st.served, Deployments: lite, Log: log}), ReadHeaderTimeout: 10 * time.Second},
+			Gateway: cfg.LiteLLMGatewayURL, MasterKey: cfg.LiteLLMMasterKey, Token: cfg.ChatExchangeToken, Served: st.served, Deployments: lite, AutoProject: autoProject, Log: log}), ReadHeaderTimeout: 10 * time.Second},
 		// The chat UI's side channel: the DHBW bar in LibreChat asks which model answered (ingress path /dhbw-chat/api/ on LibreChat's host), with LibreChat's own access token.
 		{Addr: cfg.ChatUIBind, Handler: webserver.ChatUIRouter(webserver.ChatUIOptions{Served: st.served, JWTSecret: cfg.LibreChatJWTSecret, Descriptions: st.descs, Sources: modelSources, Log: log}),
 			ReadHeaderTimeout: 10 * time.Second, WriteTimeout: 30 * time.Second},

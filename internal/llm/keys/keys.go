@@ -435,6 +435,41 @@ func (s *Service) SetDefaultProject(ctx context.Context, p Person, g Grant, proj
 	return pool, nil
 }
 
+// EnsureDefaultProject makes project the person's default unless the default stored in their LiteLLM metadata is one of their pools already (SetDefaultProject); reports whether it set it. For the personal LLM project created on their behalf (webserver.LLMAutoProject): a person who had no pool gets it as their default, a default chosen before stays.
+func (s *Service) EnsureDefaultProject(ctx context.Context, p Person, g Grant, project string) (bool, error) {
+	if _, ok := g.pool(strings.TrimSpace(project)); !ok {
+		return false, ErrNotEligible
+	}
+	info, _, err := s.reconcile(ctx, p, g)
+	if err != nil {
+		return false, err
+	}
+	if cur, _ := info.Metadata[defaultProjectKey].(string); cur != "" {
+		if _, ok := g.pool(cur); ok {
+			return false, nil
+		}
+	}
+	if _, err := s.SetDefaultProject(ctx, p, g, project); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+// SyncTeam brings the pool's team in step right away (created when missing, its budget, limits, models and name otherwise), as SyncTeams does for every pool on its pass; for a project that just arrived (a new personal LLM project, a "project changed" webhook).
+func (s *Service) SyncTeam(ctx context.Context, p Pool) error {
+	if p.MTokens > 0 {
+		_, err := s.ensureTeam(ctx, p)
+		return err
+	}
+	// Like SyncTeams: a pool without tokens (ended) gets no team, one it has keeps a budget of 0.
+	t, found, err := s.lite.GetTeam(ctx, p.Slug)
+	if err != nil || !found {
+		return err
+	}
+	_, err = s.syncTeam(ctx, t, p)
+	return err
+}
+
 // teamSpec is the team a pool should be.
 func teamSpec(p Pool) litellm.TeamSpec {
 	return litellm.TeamSpec{TeamID: p.Slug, Alias: p.Name, MaxBudget: p.Budget(), BudgetDuration: PoolWindow, RPMLimit: p.RPM, TPMLimit: p.TPM, Models: p.Models,

@@ -115,6 +115,10 @@ spec:
               valueFrom: {secretKeyRef: {name: {{ $secret }}, key: tree-api-token, optional: true}}
             - name: APP_KEYS
               valueFrom: {secretKeyRef: {name: {{ $secret }}, key: app-keys, optional: true}}
+            - {name: BUDGET_TREE_API_URL, value: {{ .Values.config.budgetTreeApiUrl | default "" | quote }}}
+            - {name: LLM_AUTO_PROJECT_WAIT_SECONDS, value: {{ .Values.config.llmAutoProjectWaitSeconds | default 20 | int64 | quote }}}
+            - name: PROJECT_WEBHOOK_SECRET
+              valueFrom: {secretKeyRef: {name: {{ $secret }}, key: project-webhook-secret, optional: true}}
             - {name: USAGE_PROFILES_ENABLED, value: {{ .Values.usageProfiles.enabled | default false | quote }}}
             - {name: USAGE_PROFILES_DAYS, value: {{ .Values.usageProfiles.days | default 14 | int64 | quote }}}
             - {name: USAGE_PROFILES_MIN_KEYS, value: {{ .Values.usageProfiles.minKeys | default 5 | int64 | quote }}}

@@ -3,6 +3,7 @@ package app
 import (
 	"encoding/json"
 	"fmt"
+	"net/url"
 	"os"
 	"regexp"
 	"strconv"
@@ -97,6 +98,11 @@ type Config struct {
 	// Budget tree (docs/bauplan.md, Stufe 8): its token for /v1/tree (empty = off) and where people get a project. The LLM tokens, rate limits and extra models come from the tree's projects, one pool (a LiteLLM team) per project.
 	TreeToken      string
 	SelfServiceURL string
+	// BudgetTreeAPIURL is the budget tree's API (openstack-management-api, BUDGET_TREE_API_URL): a person without any LLM pool gets their personal LLM project there (POST /v1/areas/llm/auto-project, with their own sign-in) when they create an API key, an app fetches their key or they chat; empty = off. LLMAutoProjectWait is how long such a request waits for the project to arrive here (LLM_AUTO_PROJECT_WAIT_SECONDS).
+	BudgetTreeAPIURL   string
+	LLMAutoProjectWait time.Duration
+	// ProjectWebhookSecret is the bearer token of the budget tree's "project changed" webhook (POST /v1/hooks/project-changed, PROJECT_WEBHOOK_SECRET, at least 32 characters; the tree's LLM_PROJECT_WEBHOOK_SECRET); empty = route off.
+	ProjectWebhookSecret string
 	// Apps are the server-side applications that fetch their LLM key, or with user_keys a person's, with their own token (APP_KEYS, see webserver.ParseApps); none = off.
 	Apps map[string]webserver.AppConfig
 	// Requests and tokens per minute of a project for which the tree sets none, and the model groups every project may use.
@@ -275,6 +281,9 @@ func LoadConfig() (Config, error) {
 	}
 	cfg.LLMDollarsPerMTokens = price
 	cfg.SelfServiceURL = envconf.String("SELF_SERVICE_URL", "")
+	cfg.BudgetTreeAPIURL = strings.TrimRight(envconf.String("BUDGET_TREE_API_URL", ""), "/")
+	cfg.LLMAutoProjectWait = time.Duration(envconf.Int("LLM_AUTO_PROJECT_WAIT_SECONDS", 20)) * time.Second
+	cfg.ProjectWebhookSecret = strings.TrimSpace(envconf.String("PROJECT_WEBHOOK_SECRET", ""))
 	cfg.BudgetSyncInterval = time.Duration(envconf.Int("BUDGET_SYNC_SECONDS", 600)) * time.Second
 	cfg.APITokenTTLHours = envconf.Int("API_TOKEN_TTL_HOURS", 24)
 	cfg.APITokenMaxTTLHours = envconf.Int("API_TOKEN_MAX_TTL_HOURS", 365*24)
@@ -337,6 +346,17 @@ func (c Config) validate() error {
 	if c.MaxAPITokensPerUser < 1 || c.MaxAPITokensPerUser > maxAPITokensPerUserLimit {
 		return fmt.Errorf("MAX_API_TOKENS_PER_USER must be between 1 and %d (got %d)", maxAPITokensPerUserLimit, c.MaxAPITokensPerUser)
 	}
+	if c.BudgetTreeAPIURL != "" {
+		if u, err := url.Parse(c.BudgetTreeAPIURL); err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" {
+			return fmt.Errorf("BUDGET_TREE_API_URL must be an http(s) URL (got %q)", c.BudgetTreeAPIURL)
+		}
+		if c.LLMAutoProjectWait < time.Second || c.LLMAutoProjectWait > 60*time.Second {
+			return fmt.Errorf("LLM_AUTO_PROJECT_WAIT_SECONDS must be between 1 and 60 (got %v)", c.LLMAutoProjectWait.Seconds())
+		}
+	}
+	if c.ProjectWebhookSecret != "" && len(c.ProjectWebhookSecret) < projectWebhookSecretMinLen {
+		return fmt.Errorf("PROJECT_WEBHOOK_SECRET must be at least %d characters: the route is on the public API host, the secret is its only protection", projectWebhookSecretMinLen)
+	}
 	if c.ResearchRetentionDays < 0 {
 		return fmt.Errorf("RESEARCH_RETENTION_DAYS must not be negative (got %d)", c.ResearchRetentionDays)
 	}
@@ -348,6 +368,9 @@ func (c Config) validate() error {
 	}
 	return c.GPU.Validate()
 }
+
+// projectWebhookSecretMinLen is the shortest PROJECT_WEBHOOK_SECRET accepted, as for the apps' tokens.
+const projectWebhookSecretMinLen = 32
 
 // maxKeysPerUserLimit bounds MAX_KEYS_PER_USER: every key of a person is one more secret that can leak and one more short-term budget on the same pool, and the key list is reconciled with LiteLLM on every request.
 const maxKeysPerUserLimit = 20
