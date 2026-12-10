@@ -27,6 +27,7 @@ internal/
     gpu/                           Der Cluster selbst: JupyterHub-Client, handgeschriebener Kubernetes-REST-Client, Server und GPU-Kernel, Batch-Jobs und Files-Pods, GPU-Verwaltung (Pools, Tiers, Kueue), Inferenz-Pool, Modellkatalog, Projekt-Image-Builds, Image-Cleanup
     usage/                         Nutzung der Workspaces: Minuten-Sampling zu Tageszeilen (vCPU-h, RAM-GB-h, GPU-h, Home-GB), GPU-Stunden, Berichte, Fensterregeln (24h, 7d, 30d, total; aus golib `calendar`)
     research/                      Forschungslog: eine Zeile je Pod des GPU-Clusters von der Anforderung bis zum Ende, pseudonym
+    fileserver/                    Fileserver für die Workspaces (SMB, aiaas-deployment docs/plan-fileserver-smb.md): API-Typen und Client des Agenten; agent/ ist der Agent selbst (cmd/fileserver-agent auf der Fileserver-VM): Verzeichnisse, XFS-Quotas, Samba-Freigaben und Sitzungs-Benutzer
   webserver/                       gin-Routen der Verwaltungs-API (/v1), Tree-API, Machine-API, Chat-Exchange, Hub-Listener, Admin-Login, Metriken, MCP-Endpunkt (/mcp, `mcp.go`: dieselbe Authentifizierung wie /v1, Werkzeuge rufen dieselben Funktionen wie die REST-Handler)
   generated_docs/                  Generiert (swag), nicht eingecheckt: swagger.json und VERSION als Go-Embeds
 ```
@@ -37,7 +38,7 @@ Die Schichten von unten nach oben: `platform` → `access`, `roleprovider` → F
 
 - `platform/*` importiert aus `internal/` nur `platform/*` (heute keiner: `background` nutzt golib `loop` und `promtext`).
 - `access` und `roleprovider` importieren höchstens `platform/*`.
-- Die Fachbereiche importieren `platform/*`, `access`, `roleprovider` und einander, nie `webserver` oder `app`. Erlaubte Richtungen heute: `gpu` → `workspace`, `research`, `usage`; `workspace` → `usage`; `keys` → `litellm`, `usage` (nur das 30-Tage-Fenster `usage.LLMWindow`). Innerhalb der Fachbereiche gibt es keine Zyklen; `llm` hängt nur über `keys` → `usage` an `cluster`.
+- Die Fachbereiche importieren `platform/*`, `access`, `roleprovider` und einander, nie `webserver` oder `app`. Erlaubte Richtungen heute: `gpu` → `workspace`, `research`, `usage`, `fileserver`; `workspace` → `usage`, `fileserver`; `keys` → `litellm`, `usage` (nur das 30-Tage-Fenster `usage.LLMWindow`). Innerhalb der Fachbereiche gibt es keine Zyklen; `llm` hängt nur über `keys` → `usage` an `cluster`.
 - `webserver` importiert alles darunter, nie `app`.
 - `app` verdrahtet alles; außer `app` importiert niemand `generated_docs`.
 

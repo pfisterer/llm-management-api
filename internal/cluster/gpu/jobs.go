@@ -172,6 +172,10 @@ type JobSpec struct {
 	Areas      []workspace.Area
 	ScratchGB  int
 	StorageGB  int // the project's volume ws-<slug>, made or grown to this size before the job
+	// Backend is where the project's files are (workspace.Project.Backend): on the fileserver the job gets a session of its own (fileserver.go), ended when it is no longer live, instead of the volume ws-<slug>.
+	Backend string
+	// claims are the session's volumes (SubmitJob), empty on JuiceFS.
+	claims []FSClaim
 	// LLMKey is the person's LLM key for the job (keys.WorkspaceKey, as their workspaces in the project get it), drawn from LLMProject; it goes into a Secret <id>-llm owned by the Job, never into the Job itself or the job's row. LLMBaseURL is the LLM API as people reach it. Empty = no key.
 	LLMKey     string
 	LLMProject string
@@ -502,8 +506,16 @@ func (s *Service) SubmitJob(ctx context.Context, sp JobSpec) (Job, error) {
 	if sp.GPUs != 1 {
 		return Job{}, &JobRefused{msg.T("Ein Job hat genau eine GPU.", "A job has exactly one GPU.")}
 	}
-	if err := s.ensureProjectVolume(ctx, sp.Project, sp.StorageGB); err != nil {
-		return Job{}, fmt.Errorf("project volume: %w", err)
+	smb := sp.Backend == workspace.BackendSMB
+	switch {
+	case smb && sp.StorageGB <= 0:
+		return Job{}, errNoJobStorage
+	case smb && s.fs == nil:
+		return Job{}, errors.New("project on the fileserver, but no fileserver")
+	case !smb:
+		if err := s.ensureProjectVolume(ctx, sp.Project, sp.StorageGB); err != nil {
+			return Job{}, fmt.Errorf("project volume: %w", err)
+		}
 	}
 	id := make([]byte, 5)
 	_, _ = rand.Read(id)
@@ -546,7 +558,19 @@ func (s *Service) SubmitJob(ctx context.Context, sp JobSpec) (Job, error) {
 		end := time.Now().UTC()
 		r.State, r.Reason, r.Ended = JobFailed, "CreateFailed", &end
 		_ = s.jobs.SaveJob(ctx, r)
+		if smb {
+			if e := s.EndFSSession(context.WithoutCancel(ctx), FSJob, r.ID); e != nil {
+				s.log.Warnw("session of a failed job not ended, the sweep ends it", "job", r.ID, "error", e)
+			}
+		}
 		return Job{}, err
+	}
+	if smb {
+		claims, err := s.StartFSSession(ctx, FSJob, r.ID, r.Project, r.Person, FSAreas(r.Project, r.Person, sp.Areas, false))
+		if err != nil {
+			return failed(fmt.Errorf("storage session: %w", err))
+		}
+		sp.claims = claims
 	}
 	if err := s.k8s.do(ctx, http.MethodPost, "/apis/batch/v1/namespaces/"+s.workspaceNamespace()+"/jobs", s.jobObject(r, sp), &created); err != nil {
 		return failed(err)
@@ -562,10 +586,12 @@ func (s *Service) SubmitJob(ctx context.Context, sp JobSpec) (Job, error) {
 	return r.job(), nil
 }
 
+var errNoJobStorage = &JobRefused{msg.T("Das Projekt hat keinen Workspace-Speicher; Jobs brauchen ihn für Daten und Ausgabe.", "The project has no workspace storage; jobs need it for data and output.")}
+
 // ensureProjectVolume makes the project's volume ws-<slug> or grows it to gb, as the hub does before a start (10-dhbw-storage): a job may come before any workspace of the project, and a volume never shrinks.
 func (s *Service) ensureProjectVolume(ctx context.Context, project string, gb int) error {
 	if gb <= 0 {
-		return &JobRefused{msg.T("Das Projekt hat keinen Workspace-Speicher; Jobs brauchen ihn für Daten und Ausgabe.", "The project has no workspace storage; jobs need it for data and output.")}
+		return errNoJobStorage
 	}
 	path := "/api/v1/namespaces/" + s.workspaceNamespace() + "/persistentvolumeclaims"
 	size := fmt.Sprintf("%dGi", gb)
@@ -756,9 +782,17 @@ func (s *Service) jobObject(r JobRecord, sp JobSpec) map[string]any {
 	sec := map[string]any{"allowPrivilegeEscalation": false, "capabilities": map[string]any{"drop": []any{"ALL"}}}
 	home := "homes/" + user
 	// As the hub's init container dhbw-dirs: the home, the areas and their mount points, created as the person in the init image, which alone sees the whole volume.
-	spec["initContainers"] = []any{areaDirsInit(s.cfg.Jobs.InitImage, home, sp.Areas, map[string]any{"runAsUser": 1000, "runAsGroup": 100, "allowPrivilegeEscalation": false, "capabilities": map[string]any{"drop": []any{"ALL"}}})}
+	initSec := map[string]any{"runAsUser": 1000, "runAsGroup": 100, "allowPrivilegeEscalation": false, "capabilities": map[string]any{"drop": []any{"ALL"}}}
+	spec["initContainers"] = []any{areaDirsInit(s.cfg.Jobs.InitImage, home, sp.Areas, initSec)}
 	withEgressGuard(spec, egressGuardInit(s.cfg.Jobs.InitImage, s.cfg.EgressGuard, map[string]any{"runAsUser": 1000, "runAsGroup": 100, "allowPrivilegeEscalation": false, "capabilities": map[string]any{"drop": []any{"ALL"}}}))
 	mounts := append([]any{map[string]any{"name": "home", "mountPath": HomeDir, "subPath": home}}, areaMounts(HomeDir, sp.Areas, false)...)
+	if len(sp.claims) > 0 {
+		// On the fileserver: the session's volumes instead of the project's (fileserver.go).
+		vols, ms := fsPodVolumes(sp.claims, HomeDir, false)
+		spec["volumes"] = append(vols, shm)
+		spec["initContainers"] = []any{fsDirsInit(s.cfg.Jobs.InitImage, sp.claims, initSec)}
+		mounts = ms
+	}
 	spec["containers"] = []any{map[string]any{
 		"name":    "job",
 		"image":   r.Image,

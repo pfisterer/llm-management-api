@@ -79,6 +79,11 @@ type Config struct {
 	GPUHubToken string
 	// GroupDirsRemove: the folders of removed workspace groups are deleted by the job workspace-group-dirs (WORKSPACE_GROUP_DIRS_REMOVE, default off: the job only logs what it would remove).
 	GroupDirsRemove bool
+	// Fileserver (docs/plan-fileserver-smb.md in aiaas-deployment): the agent's URL (https://<address>:8443), its bearer token and its self-signed certificate (PEM), and the address the nodes mount from; empty URL = no fileserver, every project on JuiceFS. Needs WorkspaceCredentialsKey (seals the sessions' passwords).
+	FileserverURL     string
+	FileserverToken   string
+	FileserverCA      string
+	FileserverAddress string
 	// Workspaces (docs/bauplan.md, Stufe 4): profile catalogue and GPU classes as JSON (workspace.Config); empty = defaults from the GPU part.
 	WorkspacesJSON string
 	// WorkspaceCredentialsKey seals the projects' tokens for private repositories and registries (base64, 32 bytes); empty = no credentials.
@@ -254,6 +259,10 @@ func LoadConfig() (Config, error) {
 	}
 	cfg.GPUHubToken = envconf.String("GPU_HUB_TOKEN", "")
 	cfg.GroupDirsRemove = envconf.Bool("WORKSPACE_GROUP_DIRS_REMOVE", false)
+	cfg.FileserverURL = envconf.String("FILESERVER_URL", "")
+	cfg.FileserverToken = envconf.String("FILESERVER_TOKEN", "")
+	cfg.FileserverCA = envconf.String("FILESERVER_CA", "")
+	cfg.FileserverAddress = envconf.String("FILESERVER_ADDRESS", "")
 	cfg.TreeToken = envconf.String("TREE_API_TOKEN", "")
 	apps, err := webserver.ParseApps(envconf.String("APP_KEYS", ""))
 	if err != nil {

@@ -196,6 +196,7 @@ func (s *Service) UpsertFromTree(ctx context.Context, node string, tp TreeProjec
 	if exists {
 		err = s.store.Update(ctx, &p)
 	} else {
+		p.StorageBackend = s.cfg.StorageBackendDefault
 		err = s.store.Create(ctx, &p)
 	}
 	if err != nil {

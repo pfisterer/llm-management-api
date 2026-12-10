@@ -70,6 +70,7 @@ var mcpRouteCoverage = map[string]mcptest.Route{
 	"GET /v1/workspaces/projects/:slug/image/log":                 {Omitted: "the build log of a project's environment, for managers in the UI next to the build"},
 	"DELETE /v1/workspaces/projects/:slug":                        {Omitted: "admin: deletes a project with its workspace storage, which cannot be undone"},
 	"GET /v1/workspaces/storage":                                  {Omitted: "admin: how full the workspace storage is"},
+	"PUT /v1/workspaces/projects/:slug/storage-backend":           {Omitted: "admin: switches where a project's files are, only after the operators moved them; never an agent's act"},
 	"GET /v1/workspaces/gpu-hours":                                {Omitted: "the hourly capacity report for admins and managers (how full the GPUs were); get_project_usage gives managers their project's use"},
 
 	"GET /v1/gpu/servers":                 {Tools: []string{"list_my_servers"}},

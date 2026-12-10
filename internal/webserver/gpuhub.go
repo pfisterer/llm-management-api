@@ -70,6 +70,8 @@ type HubProject struct {
 	LLMDefaultUnavailable bool   `json:"llm_default_unavailable,omitempty"`
 	// StorageGB is the size of the project's volume (PVC ws-<slug>) the hub creates and grows; 0 = no volume.
 	StorageGB int `json:"storage_gb"`
+	// StorageBackend is where the project's files are: juicefs (the volume ws-<slug>, the hub mounts its folders) or smb (the fileserver: the hub asks for a session before the start, POST /gpu/hub/storage-session, and mounts its claims).
+	StorageBackend string `json:"storage_backend" enums:"juicefs,smb"`
 	// GPUClasses the project may use, for the choice at the start (only offered with more than one).
 	GPUClasses []HubGPUClass `json:"gpu_classes"`
 	// Areas are the folders of the project's volume the person's pods mount below ~/dhbw (workspace.AreasFor): the shared folder and the person's groups; empty without storage. The hub mounts them, the GPU kernel pods take the server's mounts, jobs and files pods get the same.
@@ -206,7 +208,7 @@ func hubProjects(ctx context.Context, ws *workspace.Service, mine []workspace.Mi
 		if ws.NeedsPullSecret(ctx, m.Project) {
 			pull = workspace.PullSecretName(m.Slug)
 		}
-		out = append(out, HubProject{PullSecret: pull, GitSecret: git, GPUClasses: hubClasses, Slug: m.Slug, Name: m.Name, Profiles: offeredProfiles(m), ProjectImage: ws.EffectiveImage(m.Project), ImageDerived: m.Derived(), SplitNeedsBase: splitNeedsBase(m), ImageLabel: ws.ImageLabel(m.Project), StorageGB: m.StorageGB, Areas: m.Areas, EndsAt: m.EndsAt, DeleteAt: m.DeleteAt, ImagePending: m.ImagePending(), ImageBuild: m.ImageBuild, MaterialGitURL: m.MaterialGitURL, MaterialGitRef: m.MaterialGitRef, ImageArchs: archs, Release: m.ReleaseEffective, ScratchGB: m.ScratchEffectiveGB})
+		out = append(out, HubProject{PullSecret: pull, GitSecret: git, GPUClasses: hubClasses, Slug: m.Slug, Name: m.Name, Profiles: offeredProfiles(m), ProjectImage: ws.EffectiveImage(m.Project), ImageDerived: m.Derived(), SplitNeedsBase: splitNeedsBase(m), ImageLabel: ws.ImageLabel(m.Project), StorageGB: m.StorageGB, StorageBackend: m.Backend(), Areas: m.Areas, EndsAt: m.EndsAt, DeleteAt: m.DeleteAt, ImagePending: m.ImagePending(), ImageBuild: m.ImageBuild, MaterialGitURL: m.MaterialGitURL, MaterialGitRef: m.MaterialGitRef, ImageArchs: archs, Release: m.ReleaseEffective, ScratchGB: m.ScratchEffectiveGB})
 	}
 	return out
 }
@@ -403,6 +405,9 @@ func GPUHubRouter(o GPUHubOptions, devMode bool) *gin.Engine {
 				c.String(http.StatusOK, strings.Join(plan, "\n")+"\n")
 			})
 		}
+	}
+	if o.Workspaces != nil && o.Kernels != nil && o.Kernels.Fileserver() {
+		fileserverHubRoutes(r, o)
 	}
 	if o.Keys != nil {
 		// Before a start: the LLM key of the person's workspaces in the project (keys.WorkspaceKey), with the API address and the models it may use, for VS Code's chat and OPENAI_API_KEY. The key draws from the LLM project chosen at the start, else from the project's setting default_llm_project, else from the workspace project's own LLM tokens, else from the person's first LLM project (llmProjectFor), and only for members. A person who is no member gets 403; a start without LLM (chosen or set for the project), a set LLM project the person may not draw from (or a person the LLM does not know yet) gets 200 with an empty key and the reason: the server starts without, and the hub removes a provider "DHBW" left in VS Code's settings. Only that answer means "definitely no key": anything that could not be found out (LiteLLM, projects not readable) is an error status, on which the hub keeps the settings as they are.

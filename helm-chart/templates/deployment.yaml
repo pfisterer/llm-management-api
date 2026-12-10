@@ -201,6 +201,15 @@ spec:
               valueFrom: {secretKeyRef: {name: {{ $secret }}, key: gpu-hub-token}}
             - name: WORKSPACE_CREDENTIALS_KEY
               valueFrom: {secretKeyRef: {name: {{ $secret }}, key: workspace-credentials-key, optional: true}}
+            {{- with .Values.gpu.fileserver }}
+            {{- if .url }}
+            - {name: FILESERVER_URL, value: {{ .url | quote }}}
+            - {name: FILESERVER_ADDRESS, value: {{ required "gpu.fileserver.address is required with gpu.fileserver.url" .address | quote }}}
+            - {name: FILESERVER_CA, value: {{ required "gpu.fileserver.ca is required with gpu.fileserver.url" .ca | quote }}}
+            - name: FILESERVER_TOKEN
+              valueFrom: {secretKeyRef: {name: {{ $secret }}, key: fileserver-token}}
+            {{- end }}
+            {{- end }}
             - name: RESEARCH_PSEUDONYM_KEY
               valueFrom: {secretKeyRef: {name: {{ $secret }}, key: research-pseudonym-key, optional: true}}
             - {name: RESEARCH_RETENTION_DAYS, value: {{ .Values.gpu.researchRetentionDays | int64 | quote }}}

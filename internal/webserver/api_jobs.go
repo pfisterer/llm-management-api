@@ -136,7 +136,7 @@ func checkAndSubmitJob(ctx context.Context, ws *workspace.Service, g *gpu.Servic
 		return gpu.Job{}, &workspace.Refusal{Reason: noActiveProject(req.Project)}
 	}
 	spec := gpu.JobSpec{Name: req.Name, Person: a.person, Project: req.Project, Class: grant.GPUClass, GPUs: 1, MaxHours: grant.MaxHours, Guaranteed: grant.Guaranteed && !req.Preemptible,
-		Image: hp.ProjectImage, Archs: hp.ImageArchs, PullSecret: hp.PullSecret, Areas: hp.Areas, ScratchGB: hp.ScratchGB, StorageGB: hp.StorageGB,
+		Image: hp.ProjectImage, Archs: hp.ImageArchs, PullSecret: hp.PullSecret, Areas: hp.Areas, ScratchGB: hp.ScratchGB, StorageGB: hp.StorageGB, Backend: hp.StorageBackend,
 		Command: req.Command, Notebook: req.Notebook, WorkingDir: req.WorkingDir}
 	if err := jobLLMKey(ctx, ws, k, a, req, &spec); err != nil {
 		return gpu.Job{}, err

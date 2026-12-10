@@ -91,6 +91,7 @@ type allStores struct {
 	jobs     gpu.JobStore
 	descs    modeldesc.Store
 	served   served.Store
+	fsSess   gpu.FSSessionStore
 	// db is the connection, for the readiness check; nil in memory.
 	db *gorm.DB
 }
@@ -98,7 +99,7 @@ type allStores struct {
 // stores opens the fleet, classification, GPU, usage and project stores on one connection. It waits up to dbWait for Postgres: since the NetworkPolicies a new pod is let through only a moment after it starts. Creating or migrating a table is fatal; the rest of the startup is not (background.Step).
 func stores(ctx context.Context, cfg Config, log *zap.SugaredLogger) (allStores, error) {
 	if cfg.DBType == "memory" {
-		return allStores{fleet.NewMemoryStore(), classify.NewMemoryStore(), gpu.NewMemoryStore(), usage.NewMemoryStore(), workspace.NewMemoryStore(), workspace.NewMemoryCredentials(), gpu.NewMemoryFleetStore(), gpu.NewMemoryModelStore(), token.NewService(webserver.APITokenPrefix, token.NewMemoryStore()), research.NewMemoryStore(), gpu.NewMemoryJobStore(), modeldesc.NewMemoryStore(), served.NewMemoryStore(), nil}, nil
+		return allStores{fleet.NewMemoryStore(), classify.NewMemoryStore(), gpu.NewMemoryStore(), usage.NewMemoryStore(), workspace.NewMemoryStore(), workspace.NewMemoryCredentials(), gpu.NewMemoryFleetStore(), gpu.NewMemoryModelStore(), token.NewService(webserver.APITokenPrefix, token.NewMemoryStore()), research.NewMemoryStore(), gpu.NewMemoryJobStore(), modeldesc.NewMemoryStore(), served.NewMemoryStore(), gpu.NewMemoryFSSessionStore(), nil}, nil
 	}
 	if cfg.DBType != "postgres" {
 		return allStores{}, fmt.Errorf("unsupported DB_TYPE %q", cfg.DBType)
@@ -177,7 +178,12 @@ func stores(ctx context.Context, cfg Config, log *zap.SugaredLogger) (allStores,
 	if err != nil {
 		return allStores{}, err
 	}
-	return allStores{fs, cs, gs, us, ws, wc, gf, gm, ts, rs, js, ds, ss, db}, nil
+	// Sessions on the fileserver (workspace_fs_sessions).
+	fss, err := gpu.NewGormFSSessionStore(db)
+	if err != nil {
+		return allStores{}, err
+	}
+	return allStores{fs, cs, gs, us, ws, wc, gf, gm, ts, rs, js, ds, ss, fss, db}, nil
 }
 
 // appIDTokenLeeway is how long after its exp an app's ID token is still taken, for clock skew between Keycloak and the cluster; the app hands it on within seconds of the login.
@@ -342,6 +348,20 @@ func run(cfg Config, log *zap.SugaredLogger) error {
 			}
 			if err != nil {
 				return fmt.Errorf("WORKSPACE_CREDENTIALS_KEY: %w", err)
+			}
+			// Projects on the fileserver: sessions of their servers, jobs and files pods, their passwords sealed with a key derived from this one.
+			if cfg.FileserverURL != "" {
+				if err := setupFileserver(cfg, key, gpuSvc, st.fsSess); err != nil {
+					return fmt.Errorf("fileserver: %w", err)
+				}
+				log.Infow("fileserver enabled", "url", cfg.FileserverURL, "address", cfg.FileserverAddress)
+				gpuSvc.SetStorageBackendOf(func(ctx context.Context, project string) string {
+					p, err := wsSvc.Get(ctx, project)
+					if err != nil {
+						return workspace.BackendJuiceFS
+					}
+					return p.Backend()
+				})
 			}
 			// Builds from private repositories: cloned with the project's access, into the private Harbor project, pulled with its robot through the project's pull secret.
 			gpuSvc.SetGitAuth(wsSvc.CredentialFor)
@@ -660,6 +680,13 @@ func run(cfg Config, log *zap.SugaredLogger) error {
 				}
 				gpuSvc.SweepFilesPods(ctx)
 			})
+		}
+		// The fileserver (fileserver.go): every minute the sessions whose owner is gone end and the agent gets the whole state.
+		if gpuSvc.Fileserver() {
+			fl := &fileserverLoop{gpu: gpuSvc, ws: wsSvc, access: accessSvc, usage: st.usage, bookTo: bookTo, remove: cfg.GroupDirsRemove, log: log}
+			background.Every(ctx, log, "fileserver", time.Minute, true, fl.run)
+		} else if cfg.FileserverURL != "" {
+			return errors.New("FILESERVER_URL needs WORKSPACE_CREDENTIALS_KEY")
 		}
 		// Every five minutes: budgets (W4) end the servers of people whose budget in the server's project is used up, storage is purged, and the project images, bases and credential secrets follow. Only the first two need the list of workspace pods; when it cannot be read, the rest still runs.
 		background.Every(ctx, log, "five_minutes", 5*time.Minute, false, func(ctx context.Context) {

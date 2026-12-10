@@ -71,6 +71,7 @@ type filesPod struct {
 	key, name, ip, token string
 	created, used        time.Time
 	busy                 int
+	fs                   bool // with a session on the fileserver, ended with the pod
 }
 
 type filesPods struct {
@@ -343,6 +344,11 @@ func (s *Service) dropFilesPod(ctx context.Context, p *filesPod) {
 	if err := s.k8s.do(ctx, http.MethodDelete, "/api/v1/namespaces/"+s.workspaceNamespace()+"/pods/"+p.name, nil, nil); err != nil && !errors.Is(err, ErrNotFound) {
 		s.log.Warnw("files pod not deleted", "pod", p.name, "error", err)
 	}
+	if p.fs {
+		if err := s.EndFSSession(ctx, FSFiles, p.name); err != nil {
+			s.log.Warnw("files pod's storage session not ended, the sweep ends it", "pod", p.name, "error", err)
+		}
+	}
 }
 
 // startFilesPod creates the pod and waits until its server answers.
@@ -353,7 +359,20 @@ func (s *Service) startFilesPod(ctx context.Context, project, person string, acc
 	_, _ = rand.Read(b[:4])
 	p := &filesPod{key: filesKey(project, person, access, areas), name: filesApp + "-" + hex.EncodeToString(b[:4]), token: token, created: time.Now(), used: time.Now()}
 	ns := s.workspaceNamespace()
-	if err := s.k8s.do(ctx, http.MethodPost, "/api/v1/namespaces/"+ns+"/pods", s.filesPodObject(p, project, person, access, areas), nil); err != nil {
+	// On the fileserver the pod gets a session of its own, its home writable there so the init container can make the mount points; the pod mounts it read-only unless it is for uploads.
+	var claims []FSClaim
+	if s.fs != nil && s.storageBackendOf != nil && s.storageBackendOf(ctx, project) == workspace.BackendSMB {
+		var err error
+		claims, err = s.StartFSSession(ctx, FSFiles, p.name, project, person, FSAreas(project, person, areas, false))
+		if err != nil {
+			return nil, fmt.Errorf("files pod storage session: %w", err)
+		}
+		p.fs = true
+	}
+	if err := s.k8s.do(ctx, http.MethodPost, "/api/v1/namespaces/"+ns+"/pods", s.filesPodObject(p, project, person, access, areas, claims), nil); err != nil {
+		if p.fs {
+			_ = s.EndFSSession(context.WithoutCancel(ctx), FSFiles, p.name)
+		}
 		return nil, fmt.Errorf("files pod: %w", err)
 	}
 	s.log.Infow("files pod started", "pod", p.name, "project", project, "person", person, "access", access)
@@ -402,13 +421,20 @@ var errFilesNotUp = errors.New("files pod not up yet")
 var filesPoll = retry.Policy{Total: filesStart, Initial: 500 * time.Millisecond, Max: 500 * time.Millisecond}
 
 // filesPodObject is the files pod: the person's home folder of the project's volume at /data and their areas below /data/dhbw (workspace.Area), read-only unless the pod is for uploads (component=upload, its server then takes PUT; an area the person only reads stays read-only). The folders and the mount points in the home are made first as in a job (the folder of a person whose job never started may not exist yet, Kubernetes would create a missing subPath as root, and a read-only home cannot take a new mount point); the init image, nothing of the host, no service account, on a CPU node, ended by Kubernetes at filesDeadline.
-func (s *Service) filesPodObject(p *filesPod, project, person string, access filesAccess, areas []workspace.Area) map[string]any {
+func (s *Service) filesPodObject(p *filesPod, project, person string, access filesAccess, areas []workspace.Area, claims []FSClaim) map[string]any {
 	home := "homes/" + HubUserSlug(person)
 	component, mode := "files", "ro"
 	if access != filesRead {
 		component, mode = "upload", "rw"
 	}
 	sec := map[string]any{"runAsUser": 1000, "runAsGroup": 100, "runAsNonRoot": true, "allowPrivilegeEscalation": false, "readOnlyRootFilesystem": true, "capabilities": map[string]any{"drop": []any{"ALL"}}}
+	volumes := []any{map[string]any{"name": "home", "persistentVolumeClaim": map[string]any{"claimName": "ws-" + project}}}
+	initC := areaDirsInit(s.cfg.Jobs.InitImage, home, areas, sec)
+	mounts := append([]any{map[string]any{"name": "home", "mountPath": "/data", "subPath": home, "readOnly": access == filesRead}}, areaMounts("/data", areas, access == filesRead)...)
+	if len(claims) > 0 {
+		volumes, mounts = fsPodVolumes(claims, "/data", access == filesRead)
+		initC = fsDirsInit(s.cfg.Jobs.InitImage, claims, sec)
+	}
 	return map[string]any{
 		"apiVersion": "v1", "kind": "Pod",
 		"metadata": map[string]any{
@@ -423,8 +449,8 @@ func (s *Service) filesPodObject(p *filesPod, project, person string, access fil
 			"enableServiceLinks":            false,
 			"nodeSelector":                  map[string]any{"dhbw.cloud/node-type": "cpu"},
 			"securityContext":               map[string]any{"runAsUser": 1000, "runAsGroup": 100, "runAsNonRoot": true},
-			"volumes":                       []any{map[string]any{"name": "home", "persistentVolumeClaim": map[string]any{"claimName": "ws-" + project}}},
-			"initContainers":                []any{areaDirsInit(s.cfg.Jobs.InitImage, home, areas, sec)},
+			"volumes":                       volumes,
+			"initContainers":                []any{initC},
 			"containers": []any{map[string]any{
 				"name":            "files",
 				"image":           s.cfg.Jobs.InitImage,
@@ -433,7 +459,7 @@ func (s *Service) filesPodObject(p *filesPod, project, person string, access fil
 				"ports":           []any{map[string]any{"name": "files", "containerPort": filesPort}},
 				"securityContext": sec,
 				"resources":       map[string]any{"requests": map[string]any{"cpu": "10m", "memory": "48Mi"}, "limits": map[string]any{"cpu": "1", "memory": "256Mi"}},
-				"volumeMounts":    append([]any{map[string]any{"name": "home", "mountPath": "/data", "subPath": home, "readOnly": access == filesRead}}, areaMounts("/data", areas, access == filesRead)...),
+				"volumeMounts":    mounts,
 			}},
 		},
 	}

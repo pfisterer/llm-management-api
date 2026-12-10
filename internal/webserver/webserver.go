@@ -261,6 +261,7 @@ func (s *Server) Router() *gin.Engine {
 		w.DELETE("/projects/:slug/credentials/:host", s.deleteProjectCredential)
 		w.GET("/projects/:slug/image/log", s.getProjectImageLog)
 		w.DELETE("/projects/:slug", require(access.RoleAdmin), s.deleteWorkspaceProject)
+		w.PUT("/projects/:slug/storage-backend", require(access.RoleAdmin), s.setProjectStorageBackend)
 		w.GET("/storage", require(access.RoleAdmin), s.getWorkspaceStorage)
 		w.GET("/gpu-hours", s.getGPUHours)
 	}

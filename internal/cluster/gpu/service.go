@@ -110,6 +110,10 @@ type Service struct {
 	credState credentialState
 	// files are the files pods of people's homes for their jobs' files (jobfiles.go).
 	files filesPods
+	// fs: sessions on the fileserver (fileserver.go); nil = projects only on JuiceFS.
+	fs *fsState
+	// storageBackendOf is where a project's files are (workspace.Project.Backend), for the files pods; nil = JuiceFS.
+	storageBackendOf func(ctx context.Context, project string) string
 	// OnClassRenamed moves what belongs to a GPU class (projects, booked usage) to its new id when a pool is renamed; nil = nothing to move.
 	OnClassRenamed func(ctx context.Context, old, new string) error
 }

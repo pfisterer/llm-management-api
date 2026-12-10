@@ -495,3 +495,37 @@ func (s *Server) getGPUHours(c *gin.Context) {
 	}
 	c.JSON(http.StatusOK, r)
 }
+
+// StorageBackendRequest names where a project's files are.
+type StorageBackendRequest struct {
+	Backend string `json:"backend" binding:"required" enums:"juicefs,smb"`
+}
+
+// setProjectStorageBackend godoc
+//
+//	@ID				setProjectStorageBackend
+//	@Summary		Move a project's storage switch
+//	@Description	For admins: whether the project's servers, jobs and file transfers use its JuiceFS volume or the fileserver. Only the switch: the files must have been moved before (aiaas-deployment, the move job), and running servers keep what they mounted until they stop.
+//	@Tags			workspaces
+//	@Accept			json
+//	@Produce		json
+//	@Security		BearerAuth
+//	@Param			slug	path		string					true	"short name"
+//	@Param			body	body		StorageBackendRequest	true	"backend"
+//	@Success		200		{object}	workspace.Project
+//	@Failure		400		{object}	ErrorResponse
+//	@Failure		403		{object}	ErrorResponse
+//	@Failure		404		{object}	ErrorResponse
+//	@Router			/v1/workspaces/projects/{slug}/storage-backend [put]
+func (s *Server) setProjectStorageBackend(c *gin.Context) {
+	var req StorageBackendRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		abort(c, http.StatusBadRequest, "invalid", msg.T("backend fehlt.", "backend missing."))
+		return
+	}
+	p, err := s.ws.SetStorageBackend(c.Request.Context(), c.Param("slug"), req.Backend, caller(c).Email)
+	if s.fail(c, projectErrors, "workspace project", err) {
+		return
+	}
+	c.JSON(http.StatusOK, p)
+}

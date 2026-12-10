@@ -25,7 +25,7 @@ func layerOf(rel string) int {
 		return 2
 	case rel == "internal/webserver":
 		return 3
-	case rel == "internal", rel == "cmd":
+	case rel == "internal", rel == "cmd", strings.HasPrefix(rel, "cmd/"):
 		return 4
 	}
 	return -1

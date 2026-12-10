@@ -111,6 +111,8 @@ type Project struct {
 	// StorageHomeGB is the limit of a member's home in the project's volume (quotas.go), StorageProjectGB that of the shared folder; 0 = home: automatic (AutoHomeGB), shared folder: none. Kept by the managers, at most StorageGB.
 	StorageHomeGB    int `json:"storage_home_gb" gorm:"column:storage_home_gb"`
 	StorageProjectGB int `json:"storage_project_gb" gorm:"column:storage_project_gb"`
+	// StorageBackend is where the project's workspace storage lives (fileserver.go): BackendJuiceFS (empty, the volume ws-<slug>) or BackendSMB (the fileserver, one Samba session per server, job and files pod). New projects get Config.StorageBackendDefault; only SetStorageBackend changes it (an admin, after the data was moved), never Update, so a client that does not know the field cannot switch a project away from its data.
+	StorageBackend string `json:"storage_backend,omitempty" gorm:"column:storage_backend" enums:"juicefs,smb"`
 	// DefaultLLMProject is whose LLM tokens the project's workspaces use when the start chooses none (the managers' setting): empty = automatic (the project itself when it has LLM tokens, else the person's first LLM project), NoLLM = without LLM, else the slug of a project with LLM tokens. A person who is no member there starts without LLM, never with another project's tokens.
 	DefaultLLMProject string `json:"default_llm_project,omitempty" gorm:"column:default_llm_project" example:"none"`
 	// NoWorkspaces: the tree gives the project no workspace resources (LLM tokens only, docs/bauplan.md 8.14); it is then not offered for servers.

@@ -27,6 +27,8 @@ type StorageDir struct {
 	UsedGiB  float64 `json:"used_gib" example:"1.7"`
 	QuotaGiB float64 `json:"quota_gib" example:"10"` // 0 = no quota
 	Inodes   int64   `json:"inodes" example:"35210"`
+	// Backend is where the directory is: empty for JuiceFS, BackendSMB for the fileserver (SetFileserverUsage).
+	Backend string `json:"backend,omitempty" example:"smb"`
 }
 
 // ValkeyMemory is the memory of the Valkey that holds the JuiceFS metadata, from INFO memory. Valkey keeps everything in RAM: once the node runs out, JuiceFS stops.
@@ -54,7 +56,10 @@ type storageState struct {
 	dirsAt   time.Time
 	valkey   *ValkeyMemory
 	valkeyAt time.Time
-	// groups are the group folders of the last listing by the job workspace-group-dirs (group_dirs.go).
+	// fsDirs are the projects on the fileserver with their used space, from the agent's last answer (SetFileserverUsage); fsAt when.
+	fsDirs []StorageDir
+	fsAt   time.Time
+	// groups are the group folders of the last listing by the job workspace-group-dirs (group_dirs.go), and of the fileserver's projects (SetFileserverUsage).
 	groups   []GroupDir
 	groupsAt time.Time
 	// missing are volumes whose project was not found in the last pass, with the time it was first missed.
@@ -209,6 +214,12 @@ func (s *Service) LoadStorage(ctx context.Context) error {
 			s.storage.dirs, s.storage.dirsAt = dirs, r.At
 		}
 	}
+	if r, ok := reports["fsdirs"]; ok {
+		var dirs []StorageDir
+		if json.Unmarshal([]byte(r.Body), &dirs) == nil {
+			s.storage.fsDirs, s.storage.fsAt = dirs, r.At
+		}
+	}
 	if r, ok := reports["groups"]; ok {
 		s.loadGroupDirs(r)
 	}
@@ -221,10 +232,15 @@ func (s *Service) LoadStorage(ctx context.Context) error {
 	return nil
 }
 
-// storageUsed is the used space of a project's volume in GiB from the last report; false while none is known.
+// storageUsed is the used space of a project's volume in GiB from the last report; false while none is known. The fileserver's figure (SetFileserverUsage) comes first: a project moved there still has its old JuiceFS volume until that is removed.
 func (s *Service) storageUsed(slug string) (float64, bool) {
 	s.storage.mu.Lock()
 	defer s.storage.mu.Unlock()
+	for _, d := range s.storage.fsDirs {
+		if d.Dir == StoragePVCPrefix+slug {
+			return d.UsedGiB, true
+		}
+	}
 	for _, d := range s.storage.dirs {
 		if d.Dir == StoragePVCPrefix+slug {
 			return d.UsedGiB, true
@@ -250,7 +266,7 @@ func (s *Service) StorageReport(ctx context.Context) (StorageReport, error) {
 		at := s.storage.dirsAt
 		r.DirsAt = &at
 	}
-	for _, d := range s.storage.dirs {
+	for _, d := range append(slices.Clone(s.storage.dirs), s.storage.fsDirs...) {
 		if slug, ok := strings.CutPrefix(d.Dir, StoragePVCPrefix); ok {
 			d.Project, d.Name = slug, names[slug]
 		}
@@ -284,6 +300,11 @@ const StorageGrace = 9 * time.Minute
 
 // Orphans are the volumes to delete now: those whose project has been gone for StorageGrace. A volume whose project exists again is forgotten. Errors reading the projects delete nothing.
 func (s *Service) Orphans(ctx context.Context, volumes []StorageVolume) ([]StorageVolume, error) {
+	return s.orphans(ctx, volumes, "")
+}
+
+// orphans keeps the first misses of the volumes named with the prefix (empty: the JuiceFS volumes, "fs:" the fileserver's projects, FileserverOrphans), so the two passes do not forget each other's.
+func (s *Service) orphans(ctx context.Context, volumes []StorageVolume, prefix string) ([]StorageVolume, error) {
 	list, err := s.store.List(ctx)
 	if err != nil {
 		return nil, err
@@ -316,7 +337,8 @@ func (s *Service) Orphans(ctx context.Context, volumes []StorageVolume) ([]Stora
 		}
 	}
 	for pvc := range s.storage.missing {
-		if !seen[pvc] {
+		mine := strings.HasPrefix(pvc, "fs:") == (prefix == "fs:")
+		if mine && !seen[pvc] {
 			delete(s.storage.missing, pvc)
 		}
 	}

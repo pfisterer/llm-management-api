@@ -334,11 +334,12 @@ func (s *Service) kernelPod(o *KernelOwner, r KernelRequest, deadline time.Durat
 			env = append(env, e)
 		}
 	}
-	// The home as the server mounts it: the person's directory in the project's volume and the shared folder, each with the server's readOnly.
+	// The home as the server mounts it: the person's directory in the project's volume and the shared folder, each with the server's readOnly; on the fileserver the session's volumes fs-<n> (the server's session, which lives as long as the server and its kernels).
+	shared := func(name string) bool { return name == "home" || strings.HasPrefix(name, "fs-") }
 	var mounts []any
 	for _, m := range list(o.container, "volumeMounts") {
-		if m, ok := m.(map[string]any); ok && str(m, "name") == "home" {
-			mount := map[string]any{"name": "home", "mountPath": str(m, "mountPath")}
+		if m, ok := m.(map[string]any); ok && shared(str(m, "name")) {
+			mount := map[string]any{"name": str(m, "name"), "mountPath": str(m, "mountPath")}
 			if sp := str(m, "subPath"); sp != "" {
 				mount["subPath"] = sp
 			}
@@ -348,15 +349,18 @@ func (s *Service) kernelPod(o *KernelOwner, r KernelRequest, deadline time.Durat
 			mounts = append(mounts, mount)
 		}
 	}
-	volume := map[string]any{"name": "home", "emptyDir": map[string]any{}}
+	var volumes []any
 	for _, v := range o.volumes {
-		if v, ok := v.(map[string]any); ok && str(v, "name") == "home" {
+		if v, ok := v.(map[string]any); ok && shared(str(v, "name")) {
 			if pvc := obj(v, "persistentVolumeClaim"); str(pvc, "claimName") != "" {
-				volume = map[string]any{"name": "home", "persistentVolumeClaim": map[string]any{"claimName": str(pvc, "claimName")}}
+				volumes = append(volumes, map[string]any{"name": str(v, "name"), "persistentVolumeClaim": map[string]any{"claimName": str(pvc, "claimName")}})
 			}
 		}
 	}
-	if len(mounts) == 0 {
+	if len(volumes) == 0 {
+		volumes = []any{map[string]any{"name": "home", "emptyDir": map[string]any{}}}
+		mounts = []any{map[string]any{"name": "home", "mountPath": HomeDir}}
+	} else if len(mounts) == 0 {
 		mounts = []any{map[string]any{"name": "home", "mountPath": HomeDir}}
 	}
 
@@ -374,7 +378,7 @@ func (s *Service) kernelPod(o *KernelOwner, r KernelRequest, deadline time.Durat
 		"automountServiceAccountToken": false,
 		"enableServiceLinks":           false,
 		"securityContext":              map[string]any{"runAsUser": 1000, "runAsGroup": 100, "fsGroup": 100},
-		"volumes":                      []any{volume, shm},
+		"volumes":                      append(volumes, shm),
 	}
 	if deadline > 0 {
 		spec["activeDeadlineSeconds"] = int64(deadline / time.Second)
