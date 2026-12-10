@@ -40,8 +40,8 @@ const (
 	jobApp         = "dhbw-job"
 	jobLabelUser   = "dhbw.cloud/job-user"
 	jobAnnotPrefix = "dhbw.cloud/job-"
-	// JobTTL is how long Kubernetes keeps a finished Job and its pod (ttlSecondsAfterFinished): the output can be read live until then.
-	JobTTL = 24 * time.Hour
+	// JobTTL is how long Kubernetes keeps a finished Job and its pod (ttlSecondsAfterFinished), only a net: the service deletes them as soon as it has saved the end in the row (releaseJob), and keeps the end of the output there; the whole output is in ~/jobs/<name>/output-<n>.log.
+	JobTTL = time.Hour
 	// JobLogTail is how much of a job's output the row keeps, and JobLogKeep for how long.
 	JobLogTail = 64 << 10
 	JobLogKeep = 30 * 24 * time.Hour

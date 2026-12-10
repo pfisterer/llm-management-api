@@ -208,6 +208,8 @@ func (s *Service) SyncJobs(ctx context.Context) error {
 			if r != before {
 				if err := s.jobs.SaveJob(ctx, r); err != nil {
 					errs = append(errs, err)
+				} else if before.live() && !r.live() {
+					s.releaseJob(ctx, r.ID)
 				}
 			}
 		}
@@ -256,8 +258,22 @@ func (s *Service) refreshJob(ctx context.Context, r JobRecord) JobRecord {
 	}
 	if err := s.jobs.SaveJob(ctx, r); err != nil {
 		s.log.Warnw("batch job: saving the live status", "job", r.ID, "error", err)
+	} else if before.live() && !r.live() {
+		s.releaseJob(ctx, r.ID)
 	}
 	return r
+}
+
+// releaseJob lets go of what an ended job holds in the cluster, once its end is saved in the row: the finished Job with its pod (else Kubernetes keeps them JobTTL, and the pod's claims keep the volumes of an ended fileserver session in Terminating) and its fileserver session. A failing step is logged; JobTTL and the sweep (SweepFSSessions) are the net.
+func (s *Service) releaseJob(ctx context.Context, id string) {
+	if s.k8s != nil {
+		if err := s.k8s.do(ctx, http.MethodDelete, "/apis/batch/v1/namespaces/"+s.workspaceNamespace()+"/jobs/"+id+"?propagationPolicy=Background", nil, nil); err != nil && !errors.Is(err, ErrNotFound) {
+			s.log.Warnw("ended batch job not deleted, Kubernetes deletes it after JobTTL", "job", id, "error", err)
+		}
+	}
+	if err := s.EndFSSession(ctx, FSJob, id); err != nil {
+		s.log.Warnw("session of an ended job not ended, the sweep ends it", "job", id, "error", err)
+	}
 }
 
 func (s *Service) syncJob(ctx context.Context, r *JobRecord, j k8sJob, w jobWorkload, now time.Time) {
@@ -624,6 +640,7 @@ func (s *Service) CancelJob(ctx context.Context, id, by string) (Job, error) {
 	if err := s.jobs.SaveJob(ctx, r); err != nil {
 		return Job{}, err
 	}
+	s.releaseJob(ctx, r.ID)
 	s.log.Infow("batch job cancelled", "job", id, "by", by, "project", r.Project)
 	return r.job(), nil
 }
@@ -631,7 +648,7 @@ func (s *Service) CancelJob(ctx context.Context, id, by string) (Job, error) {
 // ErrJobLive is returned by DeleteJob for a job that still waits or runs: it is cancelled first (CancelJob).
 var ErrJobLive = errors.New("job is still waiting or running")
 
-// DeleteJob removes an ended job (succeeded, failed, cancelled) from the list: its row in gpu_jobs and, while Kubernetes still keeps it (JobTTL), the finished Job with its pod. The accounting is not touched: what the job used is booked minute by minute into workspace_usage_daily (package usage samples the job pods like the workspaces), and only live jobs reserve anything of a GPU-hours budget (JobReservations). Files the job wrote stay in the home (~/jobs/<name>/).
+// DeleteJob removes an ended job (succeeded, failed, cancelled) from the list: its row in gpu_jobs and, should Kubernetes still keep it (releaseJob failed, JobTTL), the finished Job with its pod. The accounting is not touched: what the job used is booked minute by minute into workspace_usage_daily (package usage samples the job pods like the workspaces), and only live jobs reserve anything of a GPU-hours budget (JobReservations). Files the job wrote stay in the home (~/jobs/<name>/).
 func (s *Service) DeleteJob(ctx context.Context, id, by string) error {
 	if s.jobs == nil || !JobID(id) {
 		return ErrNotFound

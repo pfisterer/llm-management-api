@@ -117,7 +117,7 @@ func TestSubmitAndSyncJob(t *testing.T) {
 	}
 	obj := dump(k.objects["/apis/batch/v1/namespaces/jupyterhub/jobs/"+j.ID])
 	for _, want := range []string{
-		`"kueue.x-k8s.io/queue-name":"job-t-a--general-small"`, `"kueue.x-k8s.io/priority-class":"batch"`, `"suspend":true`, `"activeDeadlineSeconds":7200`, `"ttlSecondsAfterFinished":86400`,
+		`"kueue.x-k8s.io/queue-name":"job-t-a--general-small"`, `"kueue.x-k8s.io/priority-class":"batch"`, `"suspend":true`, `"activeDeadlineSeconds":7200`, `"ttlSecondsAfterFinished":3600`,
 		`"subPath":"homes/dennis-pfisterer-dhbw-de---c771a8ee"`, `{"mountPath":"/home/jovyan/dhbw/project","name":"home","readOnly":true,"subPath":"project-shared"}`, `{"mountPath":"/home/jovyan/dhbw/groups/g1","name":"home","subPath":"groups/0000aaaa"}`, `"dhbw/groups/g1","groups/0000aaaa"]`, `"claimName":"ws-t-a"`,
 		`"nvidia.com/gpu":"1"`, `"ephemeral-storage":"5Gi"`, `"kubernetes.io/arch":"amd64"`, `"component":"job"`, `"dhbw.cloud/profile":"job"`, `"hub.jupyter.org/username":"dennis.pfisterer@dhbw.de"`,
 		`"name":"DHBW_JOB_WORKDIR","value":"projects/kurs"`, `"image":"reg/platform/base-python:v2.7.2@sha256:abc"`, `"terminationGracePeriodSeconds":120`,
@@ -184,6 +184,10 @@ func TestShortJobHours(t *testing.T) {
 	got, _ := s.GetJob(ctx, j.ID)
 	if got.State != JobSucceeded || got.GPUHours < 0.39 || got.GPUHours > 0.41 {
 		t.Errorf("short job: %+v", got)
+	}
+	// Its end saved, the service lets go of the Job at once (releaseJob), not after JobTTL.
+	if k.objects["/apis/batch/v1/namespaces/jupyterhub/jobs/"+j.ID] != nil {
+		t.Error("ended job still in the cluster")
 	}
 }
 
