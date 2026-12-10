@@ -319,7 +319,7 @@ func (s *Service) kernelPod(o *KernelOwner, r KernelRequest, deadline time.Durat
 	name := "kernel-" + r.KernelID[:8] + "-" + hex.EncodeToString(suffix)
 
 	env := []any{
-		envVar("KERNEL_ID", r.KernelID), envVar("KERNEL_LANGUAGE", "python"), envVar("KERNEL_NAME", "python3-gpu"),
+		envVar("KERNEL_ID", r.KernelID), envVar("KERNEL_LANGUAGE", "python"), envVar("KERNEL_NAME", "python3-gpu"), envVar("JUPYTER_RUNTIME_DIR", jupyterRuntimeDir),
 		envVar("RESPONSE_ADDRESS", r.ResponseAddress), envVar("PUBLIC_KEY", r.PublicKey), envVar("PORT_RANGE", r.PortRange),
 		envVar("KERNEL_SPARK_CONTEXT_INIT_MODE", "none"), envVar("KERNEL_USERNAME", o.Person),
 	}

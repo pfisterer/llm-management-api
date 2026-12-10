@@ -798,7 +798,7 @@ func (s *Service) jobObject(r JobRecord, sp JobSpec) map[string]any {
 		"image":   r.Image,
 		"command": []any{"sh", "-c", jobScript},
 		"env": []any{envVar("HOME", HomeDir), envVar("DHBW_JOB_ID", r.ID), envVar("DHBW_JOB_NAME", r.Name), envVar("DHBW_JOB_DIR", HomeDir+"/jobs/"+r.Name),
-			envVar("DHBW_JOB_WORKDIR", workdir), envVar("DHBW_JOB_COMMAND", command), envVar("DHBW_PROJECT", r.Project), envVar("DHBW_JOB_GRACE_SECONDS", fmt.Sprint(s.jobGraceSeconds())), envVar("PYTHONUNBUFFERED", "1")},
+			envVar("DHBW_JOB_WORKDIR", workdir), envVar("DHBW_JOB_COMMAND", command), envVar("DHBW_PROJECT", r.Project), envVar("DHBW_JOB_GRACE_SECONDS", fmt.Sprint(s.jobGraceSeconds())), envVar("PYTHONUNBUFFERED", "1"), envVar("JUPYTER_RUNTIME_DIR", jupyterRuntimeDir)},
 		"workingDir":      HomeDir,
 		"securityContext": sec,
 		"resources":       map[string]any{"requests": requests, "limits": limits},

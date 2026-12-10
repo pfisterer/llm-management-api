@@ -103,8 +103,8 @@ func TestStartKernel(t *testing.T) {
 			t.Errorf("kernel pod has %s", unwanted)
 		}
 	}
-	// The environment is the launcher's parameters, the project's LLM key and the local storage's limit (DHBW_SCRATCH_GB), nothing else of the server (todo kernel_rest): checked by name, so a new variable has to be added here on purpose.
-	launcher := map[string]bool{"RESPONSE_ADDRESS": true, "PUBLIC_KEY": true, "PORT_RANGE": true, "TRANSPORT_ENCRYPTION": true, "DHBW_SCRATCH_GB": true}
+	// The environment is the launcher's parameters, the project's LLM key, the local storage's limit (DHBW_SCRATCH_GB) and Jupyter's runtime directory off the home (JUPYTER_RUNTIME_DIR, fileserver.go), nothing else of the server (todo kernel_rest): checked by name, so a new variable has to be added here on purpose.
+	launcher := map[string]bool{"RESPONSE_ADDRESS": true, "PUBLIC_KEY": true, "PORT_RANGE": true, "TRANSPORT_ENCRYPTION": true, "DHBW_SCRATCH_GB": true, "JUPYTER_RUNTIME_DIR": true}
 	c := k.created[0]["spec"].(map[string]any)["containers"].([]any)[0].(map[string]any)
 	if _, ok := c["envFrom"]; ok {
 		t.Errorf("kernel container has envFrom: %v", c["envFrom"])

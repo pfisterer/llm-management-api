@@ -40,8 +40,11 @@ const (
 	fsOrphanMinAge = 2 * time.Minute // objects without a session are left this long: their session may be being written
 )
 
-// DefaultSMBMountOptions are the mount options of every session's volumes: SMB 3.1.1 with the POSIX extensions, symlinks as mfsymlinks files (Samba has no other way to keep them), no byte-range locks across nodes (SQLite fails otherwise), every file uid 1000 / gid 100 as in the pods, soft so a pod gets an error instead of hanging when the fileserver is gone.
-var DefaultSMBMountOptions = []string{"vers=3.1.1", "posix", "mfsymlinks", "nobrl", "uid=1000", "forceuid", "gid=100", "forcegid", "soft", "cache=strict"}
+// DefaultSMBMountOptions are the mount options of every session's volumes: SMB 3.1.1 with the POSIX extensions, symlinks as mfsymlinks files (Samba has no other way to keep them), no byte-range locks across nodes (SQLite fails otherwise), every file uid 1000 / gid 100 as in the pods, soft so a pod gets an error instead of hanging when the fileserver is gone. closetimeo=0: no deferred close; with it (default 1 s) `rm -rf` of every git repository failed on .git/objects with "Permission denied" (the read-only objects are deleted through a handle the client keeps open, so the folder is not empty yet; staging 10.12.2026), at the price of about 1.5 times as long for many small files.
+var DefaultSMBMountOptions = []string{"vers=3.1.1", "posix", "mfsymlinks", "nobrl", "uid=1000", "forceuid", "gid=100", "forcegid", "soft", "cache=strict", "closetimeo=0"}
+
+// jupyterRuntimeDir is where Jupyter's runtime files go in jobs and GPU kernels (connection files, papermill's kernel): the pod's own disk, not the home. On the fileserver a file just created or opened briefly shows the mount's file_mode 0755 instead of its 0600 (cifs client of kernel 7.0 with POSIX extensions), and Jupyter refuses such files. The hub sets the same for the servers (singleuser.extraEnv).
+const jupyterRuntimeDir = "/tmp/jupyter-runtime"
 
 // FileserverConfig: where the nodes mount from and how.
 type FileserverConfig struct {
