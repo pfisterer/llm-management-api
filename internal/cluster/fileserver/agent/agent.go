@@ -1,4 +1,4 @@
-// Package agent keeps the fileserver VM in the state llm-management-api pushes: directories with XFS project quotas, one Samba share per directory in Samba's registry, two Unix groups per share (write, read) and one Samba user per session. Every change goes through the system's own tools (xfs_quota, net conf, useradd, smbpasswd), run by a Runner, so the logic is testable without a VM.
+// Package agent keeps the fileserver VM in the state llm-management-api pushes: directories with XFS project quotas, one Samba share per directory in Samba's registry, two Unix groups per share (write, read), one Unix group per project whose XFS group quota bounds the whole project (every share of the project writes with it), and one Samba user per session. Every change goes through the system's own tools (xfs_quota, net conf, useradd, smbpasswd), run by a Runner, so the logic is testable without a VM.
 package agent
 
 import (
@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/pfisterer/llm-management-api/internal/cluster/fileserver"
@@ -29,6 +30,7 @@ type Config struct {
 	FirstProjID int           // ids from here up
 	Grace       time.Duration // a session created or deleted this recently is left alone by a push (the push may be older than the call)
 	MetricsFile string        // node-exporter textfile, empty = none
+	DfreeFile   string        // what Samba's dfree command (fileserver-dfree) answers per share: "<directory> <total KiB> <free KiB>", the smallest of directory limit, project limit and volume; empty = none
 }
 
 // Agent applies states and sessions. All operations are serialised.
@@ -51,6 +53,8 @@ type lastPush struct {
 	dirs     int
 	usage    map[string]int64
 	limits   map[string]int
+	projects int
+	over     int // projects at or above their limit
 }
 
 // New loads the project ids from the volume.
@@ -108,7 +112,35 @@ func (a *Agent) ApplyState(ctx context.Context, s fileserver.State) (fileserver.
 			wanted[ar.Dir] = true
 		}
 	}
+	// One group per project: its group quota is the project's limit, every share of the project writes with it (below)
+	pgroups, err := a.listProjectGroups(ctx)
+	fail(err)
+	greport, err := a.groupQuotaReport(ctx)
+	fail(err)
+	groupOf := map[string]string{} // directory → its project's group, once the group exists
+	for _, p := range s.Projects {
+		g := fileserver.ProjectGroupName(p.Slug)
+		if pgroups == nil {
+			continue
+		}
+		if !pgroups[g] {
+			if _, err := a.run.Run(ctx, "", "groupadd", "-f", g); err != nil {
+				fail(err)
+				continue
+			}
+			pgroups[g] = true
+		}
+		if greport != nil {
+			fail(a.ensureGroupLimit(ctx, g, p.LimitGiB, greport))
+		}
+		for _, d := range p.Dirs {
+			groupOf[d.Path] = g
+		}
+	}
+
 	shares, err := a.listShares(ctx)
+	fail(err)
+	forced, err := a.shareForceGroups(ctx)
 	fail(err)
 	groups, err := a.listGroups(ctx)
 	fail(err)
@@ -121,8 +153,15 @@ func (a *Agent) ApplyState(ctx context.Context, s fileserver.State) (fileserver.
 			continue
 		}
 		fail(a.ensureGroups(ctx, dir, groups))
-		if _, ok := shares[fileserver.ShareName(dir)]; !ok {
-			fail(a.addShare(ctx, dir))
+		name := fileserver.ShareName(dir)
+		if _, ok := shares[name]; !ok {
+			if err := a.addShare(ctx, dir); err != nil {
+				fail(err)
+				continue
+			}
+		}
+		if g, ok := groupOf[dir]; ok && forced != nil && forced[name] != g {
+			fail(a.setShareGroup(ctx, dir, g))
 		}
 	}
 	keepShare := map[string]bool{}
@@ -186,7 +225,22 @@ func (a *Agent) ApplyState(ctx context.Context, s fileserver.State) (fileserver.
 	} else {
 		reply.Errors = append(reply.Errors, err.Error())
 	}
-	a.last = lastPush{at: now, ok: len(reply.Errors) == 0, sessions: len(s.Sessions), dirs: len(limits), usage: reply.Usage, limits: limits}
+	over := 0
+	if greport, err = a.groupQuotaReport(ctx); err == nil {
+		for _, p := range s.Projects {
+			if r, ok := greport[fileserver.ProjectGroupName(p.Slug)]; ok && r.hardKiB > 0 && r.usedBytes >= r.hardKiB*1024 {
+				over++
+			}
+		}
+		if report != nil {
+			if err := a.writeDfree(report, greport, groupOf); err != nil {
+				reply.Errors = append(reply.Errors, err.Error())
+			}
+		}
+	} else {
+		reply.Errors = append(reply.Errors, err.Error())
+	}
+	a.last = lastPush{at: now, ok: len(reply.Errors) == 0, sessions: len(s.Sessions), dirs: len(limits), usage: reply.Usage, limits: limits, projects: len(s.Projects), over: over}
 	a.writeMetrics()
 	return reply, nil
 }
@@ -279,7 +333,26 @@ func (a *Agent) Remove(ctx context.Context, path string) error {
 	for _, d := range dirs {
 		delete(a.projIDs, d)
 	}
-	return a.saveProjIDs()
+	if err := a.saveProjIDs(); err != nil {
+		return err
+	}
+	// A whole project: its group goes too, its limit first (a group created later may get the same gid and would inherit it)
+	if slug, ok := strings.CutPrefix(path, "ws-"); ok && fileserver.ValidProject(path) {
+		g := fileserver.ProjectGroupName(slug)
+		pgroups, err := a.listProjectGroups(ctx)
+		if err != nil {
+			return err
+		}
+		if pgroups[g] {
+			if _, err := a.run.Run(ctx, "", "xfs_quota", "-x", "-c", "limit -g bsoft=0 bhard=0 "+g, a.cfg.Root); err != nil {
+				return err
+			}
+			if _, err := a.run.Run(ctx, "", "groupdel", g); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }
 
 // --- directories and quotas -------------------------------------------------------
@@ -374,6 +447,87 @@ func parseQuotaReport(out string) map[int]quotaRow {
 	return rows
 }
 
+// groupQuotaReport reads used space and hard limit of every group by name: "<group> <used KiB> <soft KiB> <hard KiB> <warn> <grace>".
+func (a *Agent) groupQuotaReport(ctx context.Context) (map[string]quotaRow, error) {
+	out, err := a.run.Run(ctx, "", "xfs_quota", "-x", "-c", "report -g -b -N", a.cfg.Root)
+	if err != nil {
+		return nil, err
+	}
+	return parseGroupQuotaReport(out), nil
+}
+
+func parseGroupQuotaReport(out string) map[string]quotaRow {
+	rows := map[string]quotaRow{}
+	for line := range strings.SplitSeq(out, "\n") {
+		f := strings.Fields(line)
+		if len(f) < 4 {
+			continue
+		}
+		used, err1 := strconv.ParseInt(f[1], 10, 64)
+		hard, err2 := strconv.ParseInt(f[3], 10, 64)
+		if err1 != nil || err2 != nil {
+			continue
+		}
+		rows[f[0]] = quotaRow{usedBytes: used * 1024, hardKiB: hard}
+	}
+	return rows
+}
+
+// ensureGroupLimit sets the project group's hard limit (0 = none).
+func (a *Agent) ensureGroupLimit(ctx context.Context, group string, gib int, report map[string]quotaRow) error {
+	want := int64(gib) * 1024 * 1024
+	r, has := report[group]
+	if (has && r.hardKiB == want) || (!has && want == 0) {
+		return nil
+	}
+	_, err := a.run.Run(ctx, "", "xfs_quota", "-x", "-c", fmt.Sprintf("limit -g bhard=%dg %s", gib, group), a.cfg.Root)
+	return err
+}
+
+// writeDfree writes what each share's df shows: the smallest of its directory's limit, its project's limit and the volume, each with what is left of it.
+func (a *Agent) writeDfree(report map[int]quotaRow, greport map[string]quotaRow, groupOf map[string]string) error {
+	if a.cfg.DfreeFile == "" {
+		return nil
+	}
+	var st syscall.Statfs_t
+	if err := syscall.Statfs(a.cfg.Root, &st); err != nil {
+		return err
+	}
+	bs := int64(st.Bsize)
+	fsTotal, fsFree := int64(st.Blocks)*bs/1024, int64(st.Bavail)*bs/1024
+	bound := func(total, free *int64, r quotaRow, ok bool) {
+		if !ok || r.hardKiB <= 0 {
+			return
+		}
+		*total = min(*total, r.hardKiB)
+		*free = min(*free, max(0, r.hardKiB-r.usedBytes/1024))
+	}
+	dirs := make([]string, 0, len(a.projIDs))
+	for d := range a.projIDs {
+		dirs = append(dirs, d)
+	}
+	sort.Strings(dirs)
+	var b strings.Builder
+	for _, d := range dirs {
+		total, free := fsTotal, fsFree
+		r, ok := report[a.projIDs[d]]
+		bound(&total, &free, r, ok)
+		if g := groupOf[d]; g != "" {
+			r, ok := greport[g]
+			bound(&total, &free, r, ok)
+		}
+		fmt.Fprintf(&b, "%s %d %d\n", filepath.Join(a.cfg.Root, d), total, free)
+	}
+	if err := os.MkdirAll(filepath.Dir(a.cfg.DfreeFile), 0o755); err != nil {
+		return err
+	}
+	tmp := a.cfg.DfreeFile + ".tmp"
+	if err := os.WriteFile(tmp, []byte(b.String()), 0o644); err != nil {
+		return err
+	}
+	return os.Rename(tmp, a.cfg.DfreeFile)
+}
+
 func (a *Agent) ensureLimit(ctx context.Context, dir string, gib int, report map[int]quotaRow) error {
 	id, ok := a.projIDs[dir]
 	if !ok {
@@ -427,6 +581,43 @@ func (a *Agent) addShare(ctx context.Context, dir string) error {
 	return nil
 }
 
+// shareForceGroups reads every managed share's force group from Samba's registry in one call.
+func (a *Agent) shareForceGroups(ctx context.Context) (map[string]string, error) {
+	out, err := a.run.Run(ctx, "", "net", "conf", "list")
+	if err != nil {
+		return nil, err
+	}
+	groups := map[string]string{}
+	share := ""
+	for line := range strings.SplitSeq(out, "\n") {
+		line = strings.TrimSpace(line)
+		if strings.HasPrefix(line, "[") && strings.HasSuffix(line, "]") {
+			share = strings.Trim(line, "[]")
+			if !fileserver.ShareRe.MatchString(share) {
+				share = ""
+			}
+			continue
+		}
+		if k, v, ok := strings.Cut(line, "="); ok && share != "" && strings.TrimSpace(k) == "force group" {
+			groups[share] = strings.TrimSpace(v)
+		}
+	}
+	return groups, nil
+}
+
+// setShareGroup makes the share write with the project's group and gives what is already in the directory to it (a new share, or data moved in): once per share. If the files cannot be handed over, the share goes back to the force user's group, so the next push tries again.
+func (a *Agent) setShareGroup(ctx context.Context, dir, group string) error {
+	name := fileserver.ShareName(dir)
+	if _, err := a.run.Run(ctx, "", "net", "conf", "setparm", name, "force group", group); err != nil {
+		return err
+	}
+	if _, err := a.run.Run(ctx, "", "chgrp", "-R", "-h", group, filepath.Join(a.cfg.Root, dir)); err != nil {
+		_, _ = a.run.Run(ctx, "", "net", "conf", "setparm", name, "force group", a.cfg.ForceUser)
+		return err
+	}
+	return nil
+}
+
 func (a *Agent) removeShare(ctx context.Context, name string) error {
 	if !fileserver.ShareRe.MatchString(name) {
 		return fmt.Errorf("not a managed share: %q", name)
@@ -437,6 +628,22 @@ func (a *Agent) removeShare(ctx context.Context, name string) error {
 		return nil
 	}
 	return err
+}
+
+// listProjectGroups lists the project groups (ProjectGroupRe) that exist.
+func (a *Agent) listProjectGroups(ctx context.Context) (map[string]bool, error) {
+	out, err := a.run.Run(ctx, "", "getent", "group")
+	if err != nil {
+		return nil, err
+	}
+	groups := map[string]bool{}
+	for line := range strings.SplitSeq(out, "\n") {
+		name, _, _ := strings.Cut(line, ":")
+		if fileserver.ProjectGroupRe.MatchString(name) {
+			groups[name] = true
+		}
+	}
+	return groups, nil
 }
 
 func (a *Agent) listGroups(ctx context.Context) (map[string]bool, error) {
@@ -624,6 +831,8 @@ func (a *Agent) writeMetrics() {
 	}
 	fmt.Fprintf(&b, "# HELP fileserver_used_bytes Space used in all project directories.\n# TYPE fileserver_used_bytes gauge\nfileserver_used_bytes %d\n", used)
 	fmt.Fprintf(&b, "# HELP fileserver_quota_bytes Sum of all directory limits (what the quotas promise).\n# TYPE fileserver_quota_bytes gauge\nfileserver_quota_bytes %d\n", limit)
+	fmt.Fprintf(&b, "# HELP fileserver_projects Projects in the last push.\n# TYPE fileserver_projects gauge\nfileserver_projects %d\n", a.last.projects)
+	fmt.Fprintf(&b, "# HELP fileserver_projects_full Projects whose files reach their limit (group quota): writes there fail.\n# TYPE fileserver_projects_full gauge\nfileserver_projects_full %d\n", a.last.over)
 	tmp := a.cfg.MetricsFile + ".tmp"
 	if os.WriteFile(tmp, []byte(b.String()), 0o644) == nil {
 		_ = os.Rename(tmp, a.cfg.MetricsFile)

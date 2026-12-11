@@ -47,6 +47,7 @@ func main() {
 	root := flag.String("root", "/srv/data", "data volume")
 	forceUser := flag.String("force-user", "ubuntu", "owner of all files on the server (uid 1000)")
 	metrics := flag.String("metrics-file", "/var/lib/prometheus/node-exporter/fileserver.prom", "node-exporter textfile, empty for none")
+	dfree := flag.String("dfree-file", "/var/lib/fileserver-agent/dfree", "size and free space per share for Samba's dfree command (fileserver-dfree), empty for none")
 	flag.Parse()
 
 	zl, _ := zap.NewProduction()
@@ -67,6 +68,7 @@ func main() {
 		FirstProjID: 1000,
 		Grace:       2 * time.Minute,
 		MetricsFile: *metrics,
+		DfreeFile:   *dfree,
 	}, execRunner{})
 	if err != nil {
 		log.Fatalw("agent", "error", err)

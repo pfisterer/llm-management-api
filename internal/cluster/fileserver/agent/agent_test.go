@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"testing"
@@ -22,18 +23,21 @@ type fakeSystem struct {
 	projOf    map[string]int      // abs path → project id
 	hardGiB   map[int]int
 	usedKiB   map[int]int64
+	gHardGiB  map[string]int    // group quota limits
+	gUsedKiB  map[string]int64  // group quota usage
+	chgrps    []string          // chgrp -R <group> <dir>
 	conns     map[string]string // pid → user
 	killed    []string
 	mutations []string
 }
 
 func newFake() *fakeSystem {
-	return &fakeSystem{shares: map[string]map[string]string{}, groups: map[string]bool{}, users: map[string][]string{}, smbUsers: map[string]string{}, projOf: map[string]int{}, hardGiB: map[int]int{}, usedKiB: map[int]int64{}, conns: map[string]string{}}
+	return &fakeSystem{shares: map[string]map[string]string{}, groups: map[string]bool{}, users: map[string][]string{}, smbUsers: map[string]string{}, projOf: map[string]int{}, hardGiB: map[int]int{}, usedKiB: map[int]int64{}, gHardGiB: map[string]int{}, gUsedKiB: map[string]int64{}, conns: map[string]string{}}
 }
 
 func (f *fakeSystem) Run(_ context.Context, stdin string, name string, args ...string) (string, error) {
 	cmd := name + " " + strings.Join(args, " ")
-	readOnly := cmd == "net conf listshares" || cmd == "getent group" || cmd == "getent passwd" || cmd == "pdbedit -L" || cmd == "smbstatus -b" || strings.HasPrefix(cmd, "id -Gn") || strings.Contains(cmd, "report -p")
+	readOnly := cmd == "net conf listshares" || cmd == "net conf list" || strings.Contains(cmd, "report -g") || cmd == "getent group" || cmd == "getent passwd" || cmd == "pdbedit -L" || cmd == "smbstatus -b" || strings.HasPrefix(cmd, "id -Gn") || strings.Contains(cmd, "report -p")
 	if !readOnly {
 		f.mutations = append(f.mutations, cmd)
 	}
@@ -44,6 +48,19 @@ func (f *fakeSystem) Run(_ context.Context, stdin string, name string, args ...s
 			b.WriteString(s + "\n")
 		}
 		return b.String(), nil
+	case cmd == "net conf list":
+		var b strings.Builder
+		b.WriteString("[global]\n\tserver role = standalone server\n\n")
+		for s, params := range f.shares {
+			b.WriteString("[" + s + "]\n")
+			for k, v := range params {
+				b.WriteString("\t" + k + " = " + v + "\n")
+			}
+			b.WriteString("\n")
+		}
+		return b.String(), nil
+	case name == "chgrp":
+		f.chgrps = append(f.chgrps, args[2]+" "+args[3])
 	case name == "net" && args[1] == "addshare":
 		f.shares[args[2]] = map[string]string{"path": args[3]}
 	case name == "net" && args[1] == "setparm":
@@ -143,6 +160,22 @@ func (f *fakeSystem) Run(_ context.Context, stdin string, name string, args ...s
 			var id int
 			fmt.Sscanf(strings.TrimPrefix(c, "limit -p bsoft=0 bhard=0 "), "%d", &id)
 			delete(f.hardGiB, id)
+		case strings.HasPrefix(c, "limit -g bhard="):
+			var gib int
+			var g string
+			fmt.Sscanf(strings.TrimPrefix(c, "limit -g bhard="), "%dg %s", &gib, &g)
+			f.gHardGiB[g] = gib
+		case strings.HasPrefix(c, "limit -g bsoft=0 bhard=0 "):
+			delete(f.gHardGiB, strings.TrimPrefix(c, "limit -g bsoft=0 bhard=0 "))
+		case c == "report -g -b -N":
+			var b strings.Builder
+			b.WriteString("root  0  0  0  00 [--------]\n")
+			for g := range f.groups {
+				if fileserver.ProjectGroupRe.MatchString(g) {
+					fmt.Fprintf(&b, "%s  %d  0  %d  00 [--------]\n", g, f.gUsedKiB[g], int64(f.gHardGiB[g])*1024*1024)
+				}
+			}
+			return b.String(), nil
 		case c == "report -p -b -n -N":
 			var b strings.Builder
 			b.WriteString("#0  0  0  0  00 [--------]\n")
@@ -161,7 +194,7 @@ func newTestAgent(t *testing.T) (*Agent, *fakeSystem, *time.Time) {
 	t.Helper()
 	root := t.TempDir()
 	f := newFake()
-	a, err := New(Config{Root: root, ForceUser: "ubuntu", ProjIDFile: filepath.Join(root, ".aiaas", "projid"), FirstProjID: 1000, Grace: 2 * time.Minute}, f)
+	a, err := New(Config{Root: root, ForceUser: "ubuntu", ProjIDFile: filepath.Join(root, ".aiaas", "projid"), FirstProjID: 1000, Grace: 2 * time.Minute, DfreeFile: filepath.Join(root, "dfree", "table")}, f)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -175,7 +208,7 @@ const pw = "0123456789abcdef0123456789abcdef"
 func demoState() fileserver.State {
 	home := fileserver.HomeDir("demo", "anna")
 	return fileserver.State{
-		Projects: []fileserver.Project{{Slug: "demo", Dirs: []fileserver.Dir{
+		Projects: []fileserver.Project{{Slug: "demo", LimitGiB: 20, Dirs: []fileserver.Dir{
 			{Path: home, LimitGiB: 5},
 			{Path: fileserver.SharedDir("demo"), LimitGiB: 10},
 			{Path: fileserver.GroupDir("demo", "0a1b2c3d"), LimitGiB: 0},
@@ -204,7 +237,7 @@ func TestApplyStateCreatesEverythingOnceThenNothing(t *testing.T) {
 			t.Errorf("share of %s missing", d.Path)
 			continue
 		}
-		if sh["read list"] != "@"+fileserver.GroupName(d.Path, true) || sh["force user"] != "ubuntu" {
+		if sh["read list"] != "@"+fileserver.GroupName(d.Path, true) || sh["force user"] != "ubuntu" || sh["force group"] != fileserver.ProjectGroupName("demo") {
 			t.Errorf("share of %s: %v", d.Path, sh)
 		}
 		if _, ok := reply.Usage[d.Path]; !ok {
@@ -213,6 +246,13 @@ func TestApplyStateCreatesEverythingOnceThenNothing(t *testing.T) {
 	}
 	if f.hardGiB[a.projIDs[fileserver.HomeDir("demo", "anna")]] != 5 || f.hardGiB[a.projIDs[fileserver.SharedDir("demo")]] != 10 {
 		t.Errorf("limits: %v ids %v", f.hardGiB, a.projIDs)
+	}
+	pg := fileserver.ProjectGroupName("demo")
+	if !f.groups[pg] || f.gHardGiB[pg] != 20 {
+		t.Errorf("project group %s: exists %v, limit %d GiB", pg, f.groups[pg], f.gHardGiB[pg])
+	}
+	if len(f.chgrps) != 3 {
+		t.Errorf("chgrp once per directory: %v", f.chgrps)
 	}
 	if f.smbUsers["s-00000000000000aa"] != pw {
 		t.Error("session user missing in Samba")
@@ -225,7 +265,7 @@ func TestApplyStateCreatesEverythingOnceThenNothing(t *testing.T) {
 		t.Errorf("groups %v, want %v", got, want)
 	}
 
-	f.mutations = nil
+	f.mutations, f.chgrps = nil, nil
 	if reply, err := a.ApplyState(ctx, s); err != nil || len(reply.Errors) > 0 {
 		t.Fatalf("second apply: %v %v", err, reply.Errors)
 	}
@@ -357,5 +397,70 @@ func TestParsers(t *testing.T) {
 	}
 	if n := fileserver.ShareName("ws-demo/project-shared"); !fileserver.ShareRe.MatchString(n) || len(fileserver.GroupName("ws-demo/project-shared", true)) > 32 {
 		t.Errorf("share name %q", n)
+	}
+}
+
+func TestProjectLimitGroupAndDfree(t *testing.T) {
+	a, f, _ := newTestAgent(t)
+	ctx := context.Background()
+	s := demoState()
+	if r, err := a.ApplyState(ctx, s); err != nil || len(r.Errors) > 0 {
+		t.Fatalf("apply: %v %v", err, r)
+	}
+	pg := fileserver.ProjectGroupName("demo")
+	home := fileserver.HomeDir("demo", "anna")
+	// 4 GiB used in the home (limit 5), 19 GiB in the project (limit 20): the home's df shows its 5 GiB with 1 GiB free from the project
+	f.usedKiB[a.projIDs[home]] = 4 << 20
+	f.gUsedKiB[pg] = 19 << 20
+	if r, err := a.ApplyState(ctx, s); err != nil || len(r.Errors) > 0 {
+		t.Fatalf("apply: %v %v", err, r)
+	}
+	b, err := os.ReadFile(a.cfg.DfreeFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	table := map[string]string{}
+	for line := range strings.SplitSeq(strings.TrimSpace(string(b)), "\n") {
+		f := strings.Fields(line)
+		table[f[0]] = f[1] + " " + f[2]
+	}
+	if got := table[filepath.Join(a.cfg.Root, home)]; got != fmt.Sprintf("%d %d", 5<<20, 1<<20) {
+		t.Errorf("home: %q", got)
+	}
+	// the group folder has no limit of its own: the project's
+	if got := table[filepath.Join(a.cfg.Root, fileserver.GroupDir("demo", "0a1b2c3d"))]; got != fmt.Sprintf("%d %d", 20<<20, 1<<20) {
+		t.Errorf("group folder: %q", got)
+	}
+	// a changed project size reaches the group quota
+	s.Projects[0].LimitGiB = 30
+	if _, err := a.ApplyState(ctx, s); err != nil || f.gHardGiB[pg] != 30 {
+		t.Errorf("limit after change: %d %v", f.gHardGiB[pg], err)
+	}
+	// removing the project takes its group and the group's limit
+	if err := a.Remove(ctx, fileserver.ProjectDir("demo")); err != nil {
+		t.Fatal(err)
+	}
+	if f.groups[pg] || f.gHardGiB[pg] != 0 {
+		t.Errorf("project group after Remove: %v %d", f.groups[pg], f.gHardGiB[pg])
+	}
+}
+
+func TestShareOfMovedDataGetsTheProjectGroup(t *testing.T) {
+	a, f, _ := newTestAgent(t)
+	ctx := context.Background()
+	s := demoState()
+	shared := fileserver.SharedDir("demo")
+	// A share from before the project groups, writing with the force user's group
+	name := fileserver.ShareName(shared)
+	f.shares[name] = map[string]string{"path": filepath.Join(a.cfg.Root, shared), "force group": "ubuntu"}
+	if r, err := a.ApplyState(ctx, s); err != nil || len(r.Errors) > 0 {
+		t.Fatalf("apply: %v %v", err, r)
+	}
+	if f.shares[name]["force group"] != fileserver.ProjectGroupName("demo") {
+		t.Errorf("force group %q", f.shares[name]["force group"])
+	}
+	want := fileserver.ProjectGroupName("demo") + " " + filepath.Join(a.cfg.Root, shared)
+	if !slices.Contains(f.chgrps, want) {
+		t.Errorf("chgrp %v, want %q", f.chgrps, want)
 	}
 }

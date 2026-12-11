@@ -7,6 +7,8 @@
 //	ws-<slug>/groups/<id>       folder of a work group
 //
 // Every such directory is one XFS project (quota and usage) and one Samba share. Who may use a share is decided by two Unix groups per directory, one for writing and one for reading; a session user is a member of the groups of the areas its session mounts. Shares change with projects, sessions only touch the user database.
+//
+// The project's own limit: XFS project quotas cannot nest (a file has one project id), so the whole project is bounded by a group quota instead. Every project has a Unix group (ProjectGroupName), every share of the project writes with it (Samba force group, so every file of the project belongs to it and clients cannot change that), and the group's XFS quota is the project's size. The volume is mounted with prjquota and grpquota.
 package fileserver
 
 import (
@@ -22,10 +24,11 @@ type State struct {
 	Sessions []Session `json:"sessions"`
 }
 
-// Project is one workspace project's directories.
+// Project is one workspace project's directories and its limit: LimitGiB bounds all of them together (group quota of its ProjectGroupName); 0 = no limit, usage is still counted.
 type Project struct {
-	Slug string `json:"slug"`
-	Dirs []Dir  `json:"dirs"`
+	Slug     string `json:"slug"`
+	LimitGiB int    `json:"limit_gib,omitempty"`
+	Dirs     []Dir  `json:"dirs"`
 }
 
 // Dir is a directory with a quota. LimitGiB 0: no limit, usage is still counted.
@@ -65,6 +68,8 @@ var (
 	// ShareRe matches every share and (without the last letter) every Unix group the agent manages, and nothing else.
 	ShareRe = regexp.MustCompile(`^a[0-9a-f]{14}$`)
 	GroupRe = regexp.MustCompile(`^a[0-9a-f]{14}[rw]$`)
+	// ProjectGroupRe matches every project group (ProjectGroupName).
+	ProjectGroupRe = regexp.MustCompile(`^p[0-9a-f]{14}$`)
 )
 
 // ProjectDir is the project's directory on the volume.
@@ -98,12 +103,21 @@ func GroupName(dir string, readOnly bool) string {
 	return ShareName(dir) + "w"
 }
 
+// ProjectGroupName is the Unix group every file of the project belongs to: its shares write with it, its XFS group quota is the project's limit.
+func ProjectGroupName(slug string) string {
+	sum := sha256.Sum256([]byte(ProjectDir(slug)))
+	return "p" + hex.EncodeToString(sum[:])[:14]
+}
+
 // Validate checks a state before the agent touches anything.
 func (s State) Validate() error {
 	seen := map[string]bool{}
 	for _, p := range s.Projects {
 		if !projectRe.MatchString(ProjectDir(p.Slug)) {
 			return fmt.Errorf("project %q: invalid slug", p.Slug)
+		}
+		if p.LimitGiB < 0 {
+			return fmt.Errorf("project %q: negative limit", p.Slug)
 		}
 		for _, d := range p.Dirs {
 			if !dirRe.MatchString(d.Path) || d.Path[:len(ProjectDir(p.Slug))+1] != ProjectDir(p.Slug)+"/" {

@@ -40,7 +40,7 @@ func (s *Service) SetStorageBackend(ctx context.Context, slug, backend, by strin
 	})
 }
 
-// FileserverProjects is what the fileserver should hold for the projects on it: every known home (members named as people and who used the project, as in QuotaPlanFor) with the project's home limit (none for managers), the shared folder and every group's folder (also an archived one: the managers still read it) with their limits; 0 = no limit, the directory is still counted. A project without storage, ended or on JuiceFS has none.
+// FileserverProjects is what the fileserver should hold for the projects on it: the project's size as the limit of all its directories together (the agent's group quota), every known home (members named as people and who used the project, as in QuotaPlanFor) with the project's home limit (none for managers), the shared folder and every group's folder (also an archived one: the managers still read it) with their limits; 0 = no limit, the directory is still counted. A project without storage, ended or on JuiceFS has none.
 func (s *Service) FileserverProjects(ctx context.Context, used map[string][]string, home func(ctx context.Context, email string) Home) ([]fileserver.Project, error) {
 	list, err := s.store.List(ctx)
 	if err != nil {
@@ -52,7 +52,7 @@ func (s *Service) FileserverProjects(ctx context.Context, used map[string][]stri
 		if p.Backend() != BackendSMB || p.StorageGB <= 0 || !p.Active(now) {
 			continue
 		}
-		fp := fileserver.Project{Slug: p.Slug}
+		fp := fileserver.Project{Slug: p.Slug, LimitGiB: p.StorageGB}
 		seen := map[string]bool{}
 		var homes []Home
 		people := slices.Clone(used[p.Slug])
