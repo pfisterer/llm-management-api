@@ -50,7 +50,8 @@ func (f *fakeSystem) Run(_ context.Context, stdin string, name string, args ...s
 		f.shares[args[2]][args[3]] = args[4]
 	case name == "net" && args[1] == "delshare":
 		if _, ok := f.shares[args[2]]; !ok {
-			return "", fmt.Errorf("share %s does not exist", args[2])
+			// What Samba 4.23 answers (exit status 255), seen on the staging fileserver.
+			return "", fmt.Errorf("exit status 255: Error deleting share %s: SBC_ERR_NO_SUCH_SERVICE", args[2])
 		}
 		delete(f.shares, args[2])
 	case cmd == "getent group":

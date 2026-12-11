@@ -432,7 +432,8 @@ func (a *Agent) removeShare(ctx context.Context, name string) error {
 		return fmt.Errorf("not a managed share: %q", name)
 	}
 	_, err := a.run.Run(ctx, "", "net", "conf", "delshare", name)
-	if err != nil && strings.Contains(err.Error(), "does not exist") {
+	// A share already gone is no error: a push drops the shares of directories no longer in the state and keeps their data, which Remove deletes later. Samba 4.23 says SBC_ERR_NO_SUCH_SERVICE.
+	if err != nil && (strings.Contains(err.Error(), "SBC_ERR_NO_SUCH_SERVICE") || strings.Contains(err.Error(), "does not exist")) {
 		return nil
 	}
 	return err
