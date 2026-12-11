@@ -88,6 +88,8 @@ type EnrollResponse struct {
 	Profile         EnrollProfile `json:"profile"`
 	// APIKey is the key the machine's Strata server must require, set only while a strata model is assigned to a tunnelled machine (see Config.strataKey); discovery sends the same key. Ollama has no authentication and gets none.
 	APIKey string `json:"apiKey,omitempty"`
+	// Runtime: the pilot runtime that replaces Ollama on this Mac (see runtime.go); absent for every other machine.
+	Runtime *EnrollRuntime `json:"runtime,omitempty"`
 	// Strata: where a machine with a strata model fetches the model file and how it serves its own (see EnrollStrata); absent for every other machine.
 	Strata *EnrollStrata `json:"strata,omitempty"`
 	// MachineSecret is set only in the answer that issues it; the machine keeps it and sends it as machineSecret from then on.
@@ -353,6 +355,10 @@ func (s *Service) Enroll(ctx context.Context, req EnrollRequest) (EnrollResponse
 		if IsStrata(a.Model) && mine.Transport != "direct" {
 			out.APIKey = s.cfg.strataKey(serial)
 			out.Strata = s.strataSource(peers, *mine, now)
+		} else if rt, ok := s.cfg.runtimeFor(serial); ok && runtimeMachine(*mine) {
+			// A pilot runtime (runtime.go). A strata model set in the portal wins over it: the inventory forbids both in one override, and the portal's choice is the newer one.
+			out.Runtime = &rt
+			out.APIKey = s.cfg.runtimeKey(serial)
 		}
 		// Tunnel fields stay empty (not absent) for direct machines: an agent
 		// reading them gets "" and builds no tunnel instead of failing.

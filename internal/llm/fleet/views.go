@@ -66,6 +66,8 @@ type Site struct {
 	Slots int `json:"slots,omitempty"`
 	// Context is the context in tokens the machine runs its models with (a Mac: the profile's, or the inventory's override), 0 = unknown (Linux machines, the inference pool). The discovery job turns it into LiteLLM's max_input_tokens, so a long prompt goes to a machine that can take it; a backend that names its own context (vLLM's max_model_len) wins over it.
 	Context int `json:"context,omitempty"`
+	// Pilot marks a Mac running a pilot runtime (runtime.go): discovery registers it under Aliases (its pilot name) only, without its passthrough name, so it gets no user traffic until it is released.
+	Pilot bool `json:"pilot,omitempty"`
 }
 
 // Sites lists machines that should receive work: not blocked or pending, not switched
@@ -98,12 +100,16 @@ func (s *Service) Sites(ctx context.Context) ([]Site, error) {
 		site := Site{Name: p.Name, Weight: weight, LiteLLMParams: params, Fleet: true}
 		// Only the Macs run with the profile's context (the fleet script sets OLLAMA_CONTEXT_LENGTH); a Linux machine sets up its inference service itself, so its context is unknown here (vLLM names its own).
 		strata := false
+		rt, pilot := s.cfg.runtimeFor(p.Serial)
+		pilot = pilot && runtimeMachine(p)
 		if prof, ok := s.cfg.profileFor(p.RAMMb); ok && p.OS == "darwin" {
 			a := s.cfg.assignment(prof, p.Serial, p.ModelOverride)
 			site.Context = a.Context
 			strata = IsStrata(a.Model) && p.Transport != "direct"
+			// A strata model set in the portal wins over a pilot runtime, as at enrolment.
+			pilot = pilot && !strata
 			// A changed context reaches the machine only at its next enrolment (up to an hour later): until then it runs with the one it reported. The smaller of both counts, so a raised context waits for the machine and a lowered one applies at once. Strata names its own context (meta.n_ctx).
-			if !strata && p.RunningContext > 0 && p.RunningContext < site.Context {
+			if !strata && !pilot && p.RunningContext > 0 && p.RunningContext < site.Context {
 				site.Context = p.RunningContext
 			}
 		}
@@ -119,6 +125,10 @@ func (s *Service) Sites(ctx context.Context) ([]Site, error) {
 			// Strata, unlike Ollama, checks the key: the machine's own (handed out at enrolment), and only the strata alias.
 			if strata {
 				site.APIKey, site.Aliases, site.Overflow = s.cfg.strataKey(p.Serial), []string{s.cfg.Strata.alias()}, s.cfg.Strata.overflow()
+			}
+			// A pilot runtime: its own port and key, only its pilot name. Already while the Mac still downloads it and Ollama serves: the machine leaves the user aliases at once, and its pilot name points at Ollama until the runtime takes over (discovery follows the model id).
+			if pilot {
+				site.Port, site.APIKey, site.Aliases, site.Pilot, site.Slots = rt.Port, s.cfg.runtimeKey(p.Serial), []string{rt.Alias}, true, rt.MaxConcurrent
 			}
 		}
 		out = append(out, site)

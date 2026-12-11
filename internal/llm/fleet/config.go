@@ -32,6 +32,11 @@ type Override struct {
 	OllamaVersion *string `json:"ollamaVersion"`
 	// Parallel is Ollama's OLLAMA_NUM_PARALLEL on this machine (1 to 8; absent = the script's default 2). Memory grows with parallel x context, so a long context on a 48 GB Mac needs 1 (Qwen4 with 256k, 04.12.2026).
 	Parallel *int `json:"parallel"`
+	// Runtime replaces Ollama on this Mac by a pilot runtime (RuntimeOMLX), see runtime.go; RuntimeVersion, RuntimeModel and RuntimePort change its defaults, Parallel is its number of concurrent requests and Context its context. Absent = Ollama, exactly as before.
+	Runtime        *string `json:"runtime"`
+	RuntimeVersion *string `json:"runtimeVersion"`
+	RuntimeModel   *string `json:"runtimeModel"`
+	RuntimePort    *int    `json:"runtimePort"`
 }
 
 // Config is the `fleet` block of the aiaas-deployment inventory, unchanged (env FLEET).
@@ -117,6 +122,9 @@ func ParseConfig(fleetJSON, wgJSON string) (Config, WireGuard, error) {
 		}
 		if o.Parallel != nil && (*o.Parallel < 1 || *o.Parallel > 8) {
 			return c, w, fmt.Errorf("fleet override %s: parallel %d is not between 1 and 8", serial, *o.Parallel)
+		}
+		if problem := runtimeProblem(o); problem != "" {
+			return c, w, fmt.Errorf("fleet override %s: %s", serial, problem)
 		}
 		if o.Model != nil && IsStrata(*o.Model) {
 			if _, ok := strataModels[*o.Model]; !ok {
