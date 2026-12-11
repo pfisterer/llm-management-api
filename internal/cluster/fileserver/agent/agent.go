@@ -11,7 +11,6 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"syscall"
 	"time"
 
 	"github.com/pfisterer/llm-management-api/internal/cluster/fileserver"
@@ -30,7 +29,6 @@ type Config struct {
 	FirstProjID int           // ids from here up
 	Grace       time.Duration // a session created or deleted this recently is left alone by a push (the push may be older than the call)
 	MetricsFile string        // node-exporter textfile, empty = none
-	DfreeFile   string        // what Samba's dfree command (fileserver-dfree) answers per share: "<directory> <total KiB> <free KiB>", the smallest of directory limit, project limit and volume; empty = none
 }
 
 // Agent applies states and sessions. All operations are serialised.
@@ -101,9 +99,9 @@ func (a *Agent) ApplyState(ctx context.Context, s fileserver.State) (fileserver.
 	for _, p := range s.Projects {
 		for _, d := range p.Dirs {
 			wanted[d.Path] = true
-			limits[d.Path] = d.LimitGiB
+			limits[d.Path] = dirLimit(d.LimitGiB, p.LimitGiB)
 			fail(a.ensureDir(ctx, d.Path))
-			fail(a.ensureLimit(ctx, d.Path, d.LimitGiB, report))
+			fail(a.ensureLimit(ctx, d.Path, limits[d.Path], report))
 		}
 	}
 	// Areas of sessions outside the projects' list (a project that just lost its storage) still get their share while the session lives, but no directory of their own
@@ -230,11 +228,6 @@ func (a *Agent) ApplyState(ctx context.Context, s fileserver.State) (fileserver.
 		for _, p := range s.Projects {
 			if r, ok := greport[fileserver.ProjectGroupName(p.Slug)]; ok && r.hardKiB > 0 && r.usedBytes >= r.hardKiB*1024 {
 				over++
-			}
-		}
-		if report != nil {
-			if err := a.writeDfree(report, greport, groupOf); err != nil {
-				reply.Errors = append(reply.Errors, err.Error())
 			}
 		}
 	} else {
@@ -484,48 +477,12 @@ func (a *Agent) ensureGroupLimit(ctx context.Context, group string, gib int, rep
 	return err
 }
 
-// writeDfree writes what each share's df shows: the smallest of its directory's limit, its project's limit and the volume, each with what is left of it.
-func (a *Agent) writeDfree(report map[int]quotaRow, greport map[string]quotaRow, groupOf map[string]string) error {
-	if a.cfg.DfreeFile == "" {
-		return nil
+// dirLimit is a directory's XFS project limit: its own, at most the project's; a directory without its own gets the project's. Not for the sum (the project group's quota bounds that) but for df: with the POSIX extensions a client's statfs reaches XFS's statvfs of the share's directory, which reports the directory's project quota, so df in a workspace shows this.
+func dirLimit(own, project int) int {
+	if project > 0 && (own == 0 || own > project) {
+		return project
 	}
-	var st syscall.Statfs_t
-	if err := syscall.Statfs(a.cfg.Root, &st); err != nil {
-		return err
-	}
-	bs := int64(st.Bsize)
-	fsTotal, fsFree := int64(st.Blocks)*bs/1024, int64(st.Bavail)*bs/1024
-	bound := func(total, free *int64, r quotaRow, ok bool) {
-		if !ok || r.hardKiB <= 0 {
-			return
-		}
-		*total = min(*total, r.hardKiB)
-		*free = min(*free, max(0, r.hardKiB-r.usedBytes/1024))
-	}
-	dirs := make([]string, 0, len(a.projIDs))
-	for d := range a.projIDs {
-		dirs = append(dirs, d)
-	}
-	sort.Strings(dirs)
-	var b strings.Builder
-	for _, d := range dirs {
-		total, free := fsTotal, fsFree
-		r, ok := report[a.projIDs[d]]
-		bound(&total, &free, r, ok)
-		if g := groupOf[d]; g != "" {
-			r, ok := greport[g]
-			bound(&total, &free, r, ok)
-		}
-		fmt.Fprintf(&b, "%s %d %d\n", filepath.Join(a.cfg.Root, d), total, free)
-	}
-	if err := os.MkdirAll(filepath.Dir(a.cfg.DfreeFile), 0o755); err != nil {
-		return err
-	}
-	tmp := a.cfg.DfreeFile + ".tmp"
-	if err := os.WriteFile(tmp, []byte(b.String()), 0o644); err != nil {
-		return err
-	}
-	return os.Rename(tmp, a.cfg.DfreeFile)
+	return own
 }
 
 func (a *Agent) ensureLimit(ctx context.Context, dir string, gib int, report map[int]quotaRow) error {

@@ -194,7 +194,7 @@ func newTestAgent(t *testing.T) (*Agent, *fakeSystem, *time.Time) {
 	t.Helper()
 	root := t.TempDir()
 	f := newFake()
-	a, err := New(Config{Root: root, ForceUser: "ubuntu", ProjIDFile: filepath.Join(root, ".aiaas", "projid"), FirstProjID: 1000, Grace: 2 * time.Minute, DfreeFile: filepath.Join(root, "dfree", "table")}, f)
+	a, err := New(Config{Root: root, ForceUser: "ubuntu", ProjIDFile: filepath.Join(root, ".aiaas", "projid"), FirstProjID: 1000, Grace: 2 * time.Minute}, f)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -400,7 +400,7 @@ func TestParsers(t *testing.T) {
 	}
 }
 
-func TestProjectLimitGroupAndDfree(t *testing.T) {
+func TestProjectLimitGroupAndDirLimits(t *testing.T) {
 	a, f, _ := newTestAgent(t)
 	ctx := context.Background()
 	s := demoState()
@@ -408,33 +408,21 @@ func TestProjectLimitGroupAndDfree(t *testing.T) {
 		t.Fatalf("apply: %v %v", err, r)
 	}
 	pg := fileserver.ProjectGroupName("demo")
-	home := fileserver.HomeDir("demo", "anna")
-	// 4 GiB used in the home (limit 5), 19 GiB in the project (limit 20): the home's df shows its 5 GiB with 1 GiB free from the project
-	f.usedKiB[a.projIDs[home]] = 4 << 20
-	f.gUsedKiB[pg] = 19 << 20
-	if r, err := a.ApplyState(ctx, s); err != nil || len(r.Errors) > 0 {
-		t.Fatalf("apply: %v %v", err, r)
+	// the group folder has no limit of its own: it gets the project's (df shows it), the home keeps its 5
+	if got := f.hardGiB[a.projIDs[fileserver.GroupDir("demo", "0a1b2c3d")]]; got != 20 {
+		t.Errorf("group folder limit %d, want the project's 20", got)
 	}
-	b, err := os.ReadFile(a.cfg.DfreeFile)
-	if err != nil {
-		t.Fatal(err)
+	if got := f.hardGiB[a.projIDs[fileserver.HomeDir("demo", "anna")]]; got != 5 {
+		t.Errorf("home limit %d", got)
 	}
-	table := map[string]string{}
-	for line := range strings.SplitSeq(strings.TrimSpace(string(b)), "\n") {
-		f := strings.Fields(line)
-		table[f[0]] = f[1] + " " + f[2]
-	}
-	if got := table[filepath.Join(a.cfg.Root, home)]; got != fmt.Sprintf("%d %d", 5<<20, 1<<20) {
-		t.Errorf("home: %q", got)
-	}
-	// the group folder has no limit of its own: the project's
-	if got := table[filepath.Join(a.cfg.Root, fileserver.GroupDir("demo", "0a1b2c3d"))]; got != fmt.Sprintf("%d %d", 20<<20, 1<<20) {
-		t.Errorf("group folder: %q", got)
-	}
-	// a changed project size reaches the group quota
+	// a changed project size reaches the group quota and the directories without their own limit
 	s.Projects[0].LimitGiB = 30
-	if _, err := a.ApplyState(ctx, s); err != nil || f.gHardGiB[pg] != 30 {
-		t.Errorf("limit after change: %d %v", f.gHardGiB[pg], err)
+	if _, err := a.ApplyState(ctx, s); err != nil || f.gHardGiB[pg] != 30 || f.hardGiB[a.projIDs[fileserver.GroupDir("demo", "0a1b2c3d")]] != 30 {
+		t.Errorf("limits after change: group %d, folder %d, %v", f.gHardGiB[pg], f.hardGiB[a.projIDs[fileserver.GroupDir("demo", "0a1b2c3d")]], err)
+	}
+	// a directory's own limit above the project's is cut to it
+	if dirLimit(50, 30) != 30 || dirLimit(0, 0) != 0 || dirLimit(5, 0) != 5 {
+		t.Error("dirLimit")
 	}
 	// removing the project takes its group and the group's limit
 	if err := a.Remove(ctx, fileserver.ProjectDir("demo")); err != nil {
