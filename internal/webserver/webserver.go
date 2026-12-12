@@ -267,6 +267,10 @@ func (s *Server) Router() *gin.Engine {
 	}
 
 	if s.gpu != nil {
+		// The global maintenance switch (api_maintenance.go): readable for everybody signed in, switched by admins.
+		v1.GET("/maintenance", s.getMaintenance)
+		v1.PUT("/maintenance", require(access.RoleAdmin), s.putMaintenance)
+		v1.DELETE("/maintenance", require(access.RoleAdmin), s.deleteMaintenance)
 		g := v1.Group("/gpu", s.requireWorkspace)
 		g.GET("/servers", s.listServers)
 		g.DELETE("/servers/:name", s.stopServer)

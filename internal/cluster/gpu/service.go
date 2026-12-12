@@ -75,7 +75,9 @@ type Service struct {
 	// jobQueues are the projects' batch queues per GPU class the fleet keeps (SetJobQueues); nil = none.
 	jobQueues func(ctx context.Context) ([]JobQueue, error)
 	// jobs are the rows of gpu_jobs (SetJobStore); nil = no batch jobs. jobLogsPurged is when SyncJobs last forgot old output.
-	jobs          JobStore
+	jobs JobStore
+	// maintenance is the global maintenance switch (maintenance.go, SetMaintenanceStore); nil = never maintenance.
+	maintenance   MaintenanceStore
 	jobLogsPurged time.Time
 	// jobLocks serialise check and submit of a project's jobs within this process (LockProjectJobs), by slug: a chan with room for one.
 	jobLocks sync.Map

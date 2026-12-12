@@ -17,6 +17,7 @@ import (
 	"github.com/pfisterer/cloud-self-service-golib/ginweb"
 	"github.com/pfisterer/cloud-self-service-golib/httpx"
 	"github.com/pfisterer/cloud-self-service-golib/logging"
+	"github.com/pfisterer/cloud-self-service-golib/msg"
 	"github.com/pfisterer/cloud-self-service-golib/oidcauth"
 	"github.com/pfisterer/cloud-self-service-golib/retry"
 	"github.com/pfisterer/cloud-self-service-golib/token"
@@ -375,6 +376,16 @@ func run(cfg Config, log *zap.SugaredLogger) error {
 		_ = background.Step(log, "migrate_bases", wsSvc.MigrateBases(context.Background()))
 		// Batch jobs (docs/architektur.md "Batch-Jobs"): the rows in gpu_jobs, the projects' queues per class for the fleet, and what live jobs reserve of the GPU-hours budgets.
 		gpuSvc.SetJobStore(st.jobs)
+		// The global maintenance switch (maintenance.go): kept with the jobs, refuses workspace starts, GPU kernels and jobs, and holds the job queues.
+		if ms, ok := st.jobs.(gpu.MaintenanceStore); ok {
+			gpuSvc.SetMaintenanceStore(ms)
+			wsSvc.SetMaintenance(func(ctx context.Context) msg.Text {
+				if m := gpuSvc.InMaintenance(ctx); m != nil {
+					return m.Reason
+				}
+				return msg.Text{}
+			})
+		}
 		gpuSvc.SetJobQueues(func(ctx context.Context) ([]gpu.JobQueue, error) {
 			qs, err := wsSvc.JobQueues(ctx)
 			out := make([]gpu.JobQueue, 0, len(qs))

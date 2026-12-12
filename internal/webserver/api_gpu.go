@@ -168,7 +168,7 @@ type StartServerRequest struct {
 //
 //	@ID			startGPUServer
 //	@Summary	Start a server
-//	@Description	Starts a new named server in JupyterHub with the project's environment. The hub checks the start as for every start (membership, profile, GPU class, limits per person, GPU quota); a refusal is 409 with its reason. 202 with the server while it starts.
+//	@Description	Starts a new named server in JupyterHub with the project's environment. The hub checks the start as for every start (membership, profile, GPU class, limits per person, GPU quota); a refusal is 409 with its reason; during a maintenance (GET /v1/maintenance) 503 with code maintenance. 202 with the server while it starts.
 //	@Tags		gpu
 //	@Accept		json
 //	@Produce	json
@@ -177,8 +177,13 @@ type StartServerRequest struct {
 //	@Success	202		{object}	gpu.Server
 //	@Failure	400		{object}	ErrorResponse
 //	@Failure	409		{object}	ErrorResponse
+//	@Failure	503		{object}	ErrorResponse
 //	@Router		/v1/gpu/servers [post]
 func (s *Server) startServer(c *gin.Context) {
+	if m := s.gpu.InMaintenance(c.Request.Context()); m != nil {
+		abort(c, http.StatusServiceUnavailable, "maintenance", m.Reason)
+		return
+	}
 	var req StartServerRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
 		abort(c, http.StatusBadRequest, "invalid", msg.T("project und profile fehlen.", "project and profile are missing."))

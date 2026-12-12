@@ -15,7 +15,7 @@ import (
 // No person appears in a label. Projects are labelled with their slug only (never the name, which people choose and may contain a name); their number is the budget tree's decision, and each has a handful of series. Profiles outside the catalogue count as "other", so a hub sending anything cannot make new series.
 
 // StartResults are the outcomes of CheckStart as aiaas_workspace_starts_total counts them: ok, or what refused the start — project (none, unknown, not a member, ended, LLM only), image_error (the environment from Git is not built yet), no_profile (profile not allowed, or "CPU + GPU-Kernel" without a derived image), gpu_class (no GPUs or class not allowed or not chosen), limit (servers, cores, memory or GPUs per person), gpu_busy (the project's GPUs of the class are all in use), material_error (course material not fetchable), budget (a budget used up), error (the check itself failed) and other.
-var StartResults = []string{"ok", "project", "image_error", "no_profile", "gpu_class", "limit", "gpu_busy", "material_error", "budget", "error", "other"}
+var StartResults = []string{"ok", "project", "image_error", "no_profile", "gpu_class", "limit", "gpu_busy", "material_error", "budget", "maintenance", "error", "other"}
 
 // KernelProfile is the profile label of GPU kernels (pods of "CPU + GPU-Kernel" servers).
 const KernelProfile = "gpu-kernel"

@@ -41,6 +41,10 @@ var (
 		}),
 		apierr.As(func(r *workspace.Refusal) *apiError { return apierr.New(http.StatusConflict, "refused", r.Reason) }),
 	}
+	// maintenanceRule: a start or job refused for the maintenance is 503 maintenance with its reason.
+	maintenanceRule = apierr.As(func(r *gpu.MaintenanceRefused) *apiError {
+		return apierr.New(http.StatusServiceUnavailable, "maintenance", r.Reason)
+	})
 	// jobRefusedRule: gpu.JobRefused is 400 invalid.
 	jobRefusedRule = apierr.As(func(r *gpu.JobRefused) *apiError { return apierr.New(http.StatusBadRequest, "invalid", r.Reason) })
 	// hubRules: gpu.ErrInvalidRepo and gpu.ErrRefNotFound are 400 invalid with their text (German and English), a gpu.HubError below 500 is 409 hub_refused with JupyterHub's message as it is, in its one language (e.g. GPU quota exhausted: it is meant for people).
@@ -72,7 +76,7 @@ var (
 	// gpuErrors: the servers in JupyterHub and the GPU cluster.
 	gpuErrors = area("", clusterFallback, append([]apierr.Rule{apierr.Is(gpu.ErrNotFound, http.StatusNotFound, "not_found", msg.T("Nicht gefunden.", "Not found."))}, hubRules...)...)
 	// jobErrors: the batch jobs.
-	jobErrors = area("batch job ", clusterFallback, append(refusalRules, jobRefusedRule, apierr.Is(gpu.ErrNotFound, http.StatusNotFound, "not_found", msg.T("Job nicht gefunden.", "Job not found.")),
+	jobErrors = area("batch job ", clusterFallback, append(refusalRules, maintenanceRule, jobRefusedRule, apierr.Is(gpu.ErrNotFound, http.StatusNotFound, "not_found", msg.T("Job nicht gefunden.", "Job not found.")),
 		apierr.Is(gpu.ErrJobLive, http.StatusConflict, "job_live", msg.T("Der Job wartet oder läuft noch; erst abbrechen, dann löschen.", "The job is still waiting or running; cancel it first, then delete it.")))...)
 )
 

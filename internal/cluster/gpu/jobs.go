@@ -65,6 +65,7 @@ type JobQueue struct {
 	Class      string
 	GPUs       int  // the project's GPUs of the class: what its jobs use at the same time at most; 0 = no bound of its own
 	Guaranteed bool // batch-guaranteed: also evicts preemptible jobs of other projects, is not evicted by workspaces
+	Held       bool // during a maintenance (maintenance.go): Kueue admits nothing more from the queue
 }
 
 // JobQueueName is the ClusterQueue and LocalQueue of a project's jobs in a class. Slugs and classes have no "--", so the name is unambiguous.
@@ -90,6 +91,7 @@ func jobClusterQueueFor(q JobQueue) map[string]any {
 		"spec": map[string]any{
 			"namespaceSelector": map[string]any{},
 			"cohortName":        "class-" + q.Class,
+			"stopPolicy":        stopPolicy(q.Held),
 			"preemption": map[string]any{"withinClusterQueue": "LowerPriority", "reclaimWithinCohort": "LowerPriority",
 				"borrowWithinCohort": map[string]any{"policy": "LowerPriority", "maxPriorityThreshold": threshold}},
 			"resourceGroups": []any{map[string]any{
@@ -123,7 +125,9 @@ func (s *Service) reconcileJobQueues(ctx context.Context, k kubeDoer, classes []
 	ns := s.workspaceNamespace()
 	keep := map[string]bool{}
 	var errs []error
+	held := s.InMaintenance(ctx) != nil
 	for _, q := range want {
+		q.Held = held
 		if !slices.ContainsFunc(classes, func(c GPUClass) bool { return c.ID == q.Class }) {
 			continue
 		}
@@ -305,8 +309,9 @@ type JobStore interface {
 
 // MemoryJobStore is a JobStore in memory (tests, development without a database).
 type MemoryJobStore struct {
-	mu   sync.Mutex
-	rows map[string]JobRecord
+	mu    sync.Mutex
+	rows  map[string]JobRecord
+	maint memoryMaintenance
 }
 
 func NewMemoryJobStore() *MemoryJobStore { return &MemoryJobStore{rows: map[string]JobRecord{}} }
@@ -360,7 +365,7 @@ func (f JobFilter) match(r JobRecord) bool {
 type GormJobStore struct{ db *gorm.DB }
 
 func NewGormJobStore(db *gorm.DB) (*GormJobStore, error) {
-	if err := db.AutoMigrate(&JobRecord{}); err != nil {
+	if err := db.AutoMigrate(&JobRecord{}, &Maintenance{}); err != nil {
 		return nil, err
 	}
 	return &GormJobStore{db: db}, nil
@@ -481,6 +486,9 @@ func homeRel(p string) (string, bool) {
 func (s *Service) SubmitJob(ctx context.Context, sp JobSpec) (Job, error) {
 	if !s.JobsEnabled() {
 		return Job{}, &JobRefused{msg.T("Batch-Jobs sind in diesem Cluster nicht eingerichtet.", "Batch jobs are not set up in this cluster.")}
+	}
+	if m := s.InMaintenance(ctx); m != nil {
+		return Job{}, m
 	}
 	if sp.Name != "" && !jobNamePattern.MatchString(sp.Name) {
 		return Job{}, &JobRefused{msg.T("Name: bis 40 Zeichen, Kleinbuchstaben, Ziffern, Punkt, Bindestrich und Unterstrich, am Anfang und Ende Buchstabe oder Ziffer.", "Name: up to 40 characters, lowercase letters, digits, dot, hyphen and underscore, a letter or digit at the start and the end.")}

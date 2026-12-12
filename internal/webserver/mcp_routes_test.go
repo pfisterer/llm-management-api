@@ -88,6 +88,10 @@ var mcpRouteCoverage = map[string]mcptest.Route{
 	"DELETE /v1/gpu/jobs/:id":             {Tools: []string{"cancel_job", "delete_job"}},
 	"DELETE /v1/gpu/jobs":                 {Omitted: "deleting all ended jobs at once is a person's step in the UI, which shows the count and asks first; delete_job deletes one"},
 
+	"GET /v1/maintenance":    {Omitted: "the maintenance switch: a refused start or job already carries its reason (503 maintenance)"},
+	"PUT /v1/maintenance":    {Omitted: "maintenance switch (admin)"},
+	"DELETE /v1/maintenance": {Omitted: "maintenance switch (admin)"},
+
 	"GET /v1/gpu/fleet":                {Omitted: "GPU administration (admin): pools, tiers and node assignments"},
 	"PUT /v1/gpu/fleet/nodes/:name":    {Omitted: "GPU administration (admin)"},
 	"PUT /v1/gpu/fleet/pools/:id":      {Omitted: "GPU administration (admin)"},

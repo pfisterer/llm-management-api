@@ -341,3 +341,51 @@ class Delete(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertIn("3 beendete Jobs gelöscht", out)
         self.assertIn(("DELETE", "/v1/gpu/jobs", {"state": "ended"}), self.calls)
+
+
+class Maintenance(unittest.TestCase):
+    """maintenance status|on|off: what goes to the service and what people read."""
+
+    def setUp(self):
+        self.state, self.calls = {"active": False, "on": False}, []
+
+        def service(request):
+            if request.url.path != "/v1/maintenance":
+                return httpx.Response(404, json={"error": "?"})
+            self.calls.append((request.method, json.loads(request.read() or b"null")))
+            if request.method == "PUT":
+                self.state = {"active": True, "on": True, "since": "2026-12-11T17:00:00Z", "by": "admin@dhbw.de", "reason": "Wartung bis 11.12.2026 18:00 Uhr: Neue Workspaces und Jobs starten bis dahin nicht, laufende laufen weiter. Update."}
+            if request.method == "DELETE":
+                self.state = {"active": False, "on": False}
+            return httpx.Response(200, json=self.state)
+
+        c = AuthenticatedClient(base_url="http://svc", token="t", httpx_args={"transport": httpx.MockTransport(service)}, raise_on_unexpected_status=False)
+        patcher = mock.patch.object(_config, "client", lambda timeout=30.0: c)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def run_cli(self, *argv):
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = cli.main(list(argv))
+        return code, out.getvalue(), err.getvalue()
+
+    def test_cycle(self):
+        code, out, _ = self.run_cli("maintenance", "status")
+        self.assertEqual((code, out.strip()), (0, "Keine Wartung: Workspaces und Jobs starten normal."))
+        code, out, _ = self.run_cli("maintenance", "on", "--minutes", "60", "--message", "Update.")
+        self.assertEqual(code, 0)
+        self.assertEqual(self.calls[-1], ("PUT", {"minutes": 60, "message": "Update."}))
+        self.assertIn("Wartung bis", out)
+        code, out, _ = self.run_cli("maintenance", "off")
+        self.assertEqual((code, self.calls[-1][0]), (0, "DELETE"))
+
+    def test_refused(self):
+        def forbidden(request):
+            return httpx.Response(403, json={"error": "Nur für Admins.", "code": "forbidden"})
+
+        c = AuthenticatedClient(base_url="http://svc", token="t", httpx_args={"transport": httpx.MockTransport(forbidden)}, raise_on_unexpected_status=False)
+        with mock.patch.object(_config, "client", lambda timeout=30.0: c):
+            code, _, err = self.run_cli("maintenance", "on")
+        self.assertEqual(code, 1)
+        self.assertIn("Nur für Admins. (HTTP 403)", err)

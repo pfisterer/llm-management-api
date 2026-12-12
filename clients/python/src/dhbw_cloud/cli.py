@@ -444,6 +444,46 @@ def cmd_get(args):
     print(f"{out} ({_size(os.path.getsize(out))})")
 
 
+def _maintenance(method, body=None):
+    """The maintenance switch (GET, PUT or DELETE /v1/maintenance) as a dict; switching it is for admins."""
+    resp = _config.client().get_httpx_client().request(method, "/v1/maintenance", json=body)
+    try:
+        data = resp.json()
+    except ValueError:
+        data = {}
+    if resp.status_code != 200:
+        raise Failed(f"{data.get('error') or resp.text[:300] or 'keine Antwort'} (HTTP {resp.status_code})")
+    return data
+
+
+def _print_maintenance(m, as_json):
+    if as_json:
+        print(json.dumps(m, indent=2, ensure_ascii=False))
+    elif m.get("on"):
+        print(m.get("reason") or "Wartung.")
+        print(f"eingeschaltet {m.get('since', '')} von {m.get('by') or '?'}")
+    else:
+        print("Keine Wartung: Workspaces und Jobs starten normal.")
+
+
+def cmd_maintenance_status(args):
+    _print_maintenance(_maintenance("GET"), args.json)
+
+
+def cmd_maintenance_on(args):
+    body = {"message": args.message or ""}
+    if args.minutes:
+        body["minutes"] = args.minutes
+    if args.until:
+        body["until"] = args.until
+    _print_maintenance(_maintenance("PUT", body), args.json)
+
+
+def cmd_maintenance_off(args):
+    _maintenance("DELETE")
+    print("Wartung beendet: Workspaces und Jobs starten wieder, wartende Jobs laufen an.")
+
+
 def main(argv=None):
     p = argparse.ArgumentParser(prog="dhbw-cloud", description="Die DHBW Cloud von der Kommandozeile. Adresse: DHBW_CLOUD_URL. Anmeldung: DHBW_CLOUD_TOKEN, sonst im Workspace dessen Token, sonst `dhbw-cloud login`.")
     top = p.add_subparsers(dest="area", required=True)
@@ -510,6 +550,19 @@ def main(argv=None):
     s.add_argument("--ended", action="store_true", help="alle beendeten eigenen Jobs löschen")
     s.add_argument("--project", help="mit --ended: alle beendeten Jobs dieses Projekts (als Verwaltende)")
     s.set_defaults(func=cmd_delete)
+    maint = top.add_parser("maintenance", help="Wartung: keine neuen Workspaces und Jobs, laufende laufen weiter (Schalten nur für Admins)").add_subparsers(dest="cmd", required=True)
+    s = maint.add_parser("status", help="ob gerade Wartung ist, bis wann und mit welchem Hinweis")
+    s.add_argument("--json", action="store_true", help="als JSON")
+    s.set_defaults(func=cmd_maintenance_status)
+    s = maint.add_parser("on", help="Wartung einschalten: dhbw-cloud maintenance on --minutes 60 --message \"Update von JupyterHub.\"")
+    when = s.add_mutually_exclusive_group()
+    when.add_argument("--minutes", type=int, help="Dauer ab jetzt in Minuten")
+    when.add_argument("--until", help="Ende als Zeitpunkt nach RFC 3339, z. B. 2026-12-12T18:00:00+01:00; ohne --minutes und --until bis zum Ausschalten")
+    s.add_argument("--message", help="Hinweis, den Abgewiesene zusätzlich lesen")
+    s.add_argument("--json", action="store_true", help="als JSON")
+    s.set_defaults(func=cmd_maintenance_on)
+    s = maint.add_parser("off", help="Wartung beenden")
+    s.set_defaults(func=cmd_maintenance_off)
     args = p.parse_args(argv)
     if getattr(args, "command", None) and args.command[:1] == ["--"]:
         args.command = args.command[1:]

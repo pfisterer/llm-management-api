@@ -104,6 +104,10 @@ var keyReasons = map[string]msg.Text{
 
 // submitJob checks the job against the project (membership, batch jobs, class, limits, budget with reservations) and submits it with the project's environment as a start sees it. Check and submit hold the project's job lock: requests sent together cannot all pass the check before any of them is saved.
 func submitJob(ctx context.Context, ws *workspace.Service, g *gpu.Service, k *jobKeys, a jobActor, req SubmitJobRequest) (gpu.Job, error) {
+	// The maintenance first: it is the reason, not whatever the project's rules would say.
+	if m := g.InMaintenance(ctx); m != nil {
+		return gpu.Job{}, m
+	}
 	var job gpu.Job
 	err := g.LockProjectJobs(ctx, req.Project, func(ctx context.Context) error {
 		var err error
@@ -274,7 +278,7 @@ func (s *Server) listJobs(c *gin.Context) {
 //
 //	@ID				submitGPUJob
 //	@Summary		Submit a batch job
-//	@Description	Checks the job against the project (membership, batch jobs and GPU class allowed, jobs per person, maximum run time, budget: used plus what running and waiting jobs reserve plus GPUs × max_hours of this one must fit), then queues it in the project's queue. A refusal is 409 with its reason; an unknown project and one the caller is no member of are refused alike. Callers without any project get 403. The job runs in the project's environment with the person's home and the shared folder; its output also goes to ~/jobs/<name>/output-<attempt>.log. A preemptible job (the project's batch_priority) is evicted for a workspace and starts again from the beginning; max_hours counts over all its attempts. Before an eviction, its deadline or a cancel the command gets TERM and DHBW_JOB_GRACE_SECONDS (default 120) to save a checkpoint into DHBW_JOB_DIR; DHBW_JOB_ATTEMPT counts its starts. The job gets the person's LLM key (OPENAI_API_KEY, OPENAI_BASE_URL, and Claude Code's ANTHROPIC_* as in a workspace) by the rule of their workspaces in the project, llm_project chooses another LLM project or none; a chosen one without key is refused with 409.
+//	@Description	Checks the job against the project (membership, batch jobs and GPU class allowed, jobs per person, maximum run time, budget: used plus what running and waiting jobs reserve plus GPUs × max_hours of this one must fit), then queues it in the project's queue. During a maintenance (GET /v1/maintenance) 503 with code maintenance. A refusal is 409 with its reason; an unknown project and one the caller is no member of are refused alike. Callers without any project get 403. The job runs in the project's environment with the person's home and the shared folder; its output also goes to ~/jobs/<name>/output-<attempt>.log. A preemptible job (the project's batch_priority) is evicted for a workspace and starts again from the beginning; max_hours counts over all its attempts. Before an eviction, its deadline or a cancel the command gets TERM and DHBW_JOB_GRACE_SECONDS (default 120) to save a checkpoint into DHBW_JOB_DIR; DHBW_JOB_ATTEMPT counts its starts. The job gets the person's LLM key (OPENAI_API_KEY, OPENAI_BASE_URL, and Claude Code's ANTHROPIC_* as in a workspace) by the rule of their workspaces in the project, llm_project chooses another LLM project or none; a chosen one without key is refused with 409.
 //	@Tags			gpu
 //	@Accept			json
 //	@Produce		json
@@ -283,6 +287,7 @@ func (s *Server) listJobs(c *gin.Context) {
 //	@Success		201	{object}	gpu.Job
 //	@Failure		400	{object}	ErrorResponse
 //	@Failure		409	{object}	ErrorResponse
+//	@Failure		503	{object}	ErrorResponse
 //	@Router			/v1/gpu/jobs [post]
 func (s *Server) submitJob(c *gin.Context) {
 	var req SubmitJobRequest

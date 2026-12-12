@@ -199,6 +199,8 @@ type Service struct {
 	privatePull   Basic
 	// starts counts the start decisions (metrics.go); in memory, back to zero on a restart.
 	starts *promtext.CounterVec
+	// maintenance is the reason while the global maintenance holds, zero otherwise (SetMaintenance); nil = never.
+	maintenance func(ctx context.Context) msg.Text
 }
 
 // BudgetCheck refuses a start whose budget is used up (W4); nil = no budgets.
@@ -207,6 +209,9 @@ type BudgetCheck func(ctx context.Context, p Project, person string, gpuClass st
 func NewService(store Store, cfg Config, running func(ctx context.Context) ([]Running, error)) *Service {
 	return &Service{store: store, cfg: cfg, running: running, now: time.Now, starts: newStartCounter(cfg)}
 }
+
+// SetMaintenance sets where a start learns of a maintenance (the GPU part's switch): while it holds, every start and GPU kernel is refused with its reason.
+func (s *Service) SetMaintenance(f func(ctx context.Context) msg.Text) { s.maintenance = f }
 
 // SetGPUClasses sets where the GPU classes come from (the GPU administration); without it any class is accepted (no GPU cluster).
 func (s *Service) SetGPUClasses(f func(ctx context.Context) ([]GPUClass, error)) { s.classes = f }
@@ -613,6 +618,11 @@ func (s *Service) CheckStart(ctx context.Context, tokens []string, r StartReques
 }
 
 func (s *Service) checkStart(ctx context.Context, tokens []string, r StartRequest) error {
+	if s.maintenance != nil {
+		if reason := s.maintenance(ctx); !reason.IsZero() {
+			return &Refusal{Reason: reason, Kind: "maintenance"}
+		}
+	}
 	if r.Project == "" {
 		return refuseStart("project", "Kein Projekt gewählt.", "No project chosen.")
 	}

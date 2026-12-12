@@ -187,6 +187,16 @@ dhbw-cloud job get j-4f3a9c0d2e jobs/training-1/log.csv -o - | head
 | `DHBW_PROJECT` | Projekt |
 | `OPENAI_API_KEY`, `OPENAI_BASE_URL` | LLM-Schlüssel und Adresse der LLM-API wie im Workspace des Projekts (fehlen bei `--llm-project none` oder ohne LLM-Projekt) |
 
+## Wartung
+
+Während einer Wartung starten keine neuen Workspaces und Jobs; `job submit` bricht dann mit dem Hinweis der Wartung ab (HTTP 503), laufende Jobs laufen weiter, wartende bleiben in der Warteschlange.
+
+```bash
+dhbw-cloud maintenance status                                   # ob gerade Wartung ist, bis wann
+dhbw-cloud maintenance on --minutes 60 --message "Update."      # nur Admins; --until 2026-12-12T18:00:00+01:00 statt --minutes, ohne beides bis zum Beenden
+dhbw-cloud maintenance off                                      # nur Admins
+```
+
 ## Von Python aus
 
 `dhbw_cloud.client()` gibt den Client mit Adresse und Token aus Umgebung, Token-Datei oder Workspace zurück. Die Operationen liegen unter `dhbw_cloud.api.api.<bereich>`; jede hat `sync`, `sync_detailed`, `asyncio` und `asyncio_detailed`.
