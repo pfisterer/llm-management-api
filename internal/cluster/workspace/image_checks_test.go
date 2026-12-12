@@ -8,10 +8,6 @@ import (
 	"strings"
 	"testing"
 	"time"
-
-	"gorm.io/driver/postgres"
-	"gorm.io/gorm"
-	"gorm.io/gorm/logger"
 )
 
 // A Docker-stacks image as the checks see it: jovyan, HOME in /home/jovyan, tini, start-notebook.py.
@@ -311,10 +307,7 @@ func TestImageFactsStored(t *testing.T) {
 	if dsn == "" {
 		t.Skip("TEST_POSTGRES_DSN not set")
 	}
-	db, err := gorm.Open(postgres.Open(dsn), &gorm.Config{Logger: logger.Discard})
-	if err != nil {
-		t.Fatal(err)
-	}
+	db := openGorm(t, dsn)
 	db.Exec("DROP TABLE IF EXISTS workspace_projects")
 	if _, err := NewGormStore(db); err != nil {
 		t.Fatal(err)
@@ -322,7 +315,8 @@ func TestImageFactsStored(t *testing.T) {
 	// The table as it was before.
 	db.Exec("ALTER TABLE workspace_projects DROP COLUMN image_size, DROP COLUMN image_user, DROP COLUMN image_warnings, DROP COLUMN image_scan")
 	db.Exec("INSERT INTO workspace_projects (slug, name) VALUES ('alt', 'alt')")
-	s, err := NewGormStore(db)
+	// The service starts again on the table from before.
+	s, err := NewGormStore(openGorm(t, dsn))
 	if err != nil {
 		t.Fatal(err)
 	}
