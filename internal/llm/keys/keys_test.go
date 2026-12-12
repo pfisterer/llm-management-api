@@ -237,6 +237,15 @@ func setup(t *testing.T) (*Service, *fakeLiteLLM) {
 	return NewService(litellm.New(srv.URL, "master", 5*time.Second), 2, KeyBudget{Share: 0.05, Window: "4h"}), f
 }
 
+// syncKeys runs SyncKeys with the user's keys as LiteLLM has them right now, as the budget sync hands them over.
+func syncKeys(ctx context.Context, svc *Service, info litellm.UserInfo, g Grant, tally *KeyTally) (int, error) {
+	_, keys, _, err := svc.lite.GetUser(ctx, info.UserID)
+	if err != nil {
+		return 0, err
+	}
+	return svc.SyncKeys(ctx, info, keys, g, tally)
+}
+
 func TestUsageCreatesUserAndKeepsAdjustments(t *testing.T) {
 	ctx := context.Background()
 	svc, f := setup(t)
@@ -571,7 +580,7 @@ func TestSyncKeys(t *testing.T) {
 
 	// Only B is left: A's key and the old one move to B and get B's key budget; the old one loses its limits and models.
 	var tally KeyTally
-	n, err := svc.SyncKeys(ctx, info, grant(poolB), &tally)
+	n, err := syncKeys(ctx, svc, info, grant(poolB), &tally)
 	if err != nil || n != 4 {
 		t.Fatalf("move: %d %v %v", n, err, f.writes)
 	}
@@ -587,12 +596,12 @@ func TestSyncKeys(t *testing.T) {
 	if old := f.keys["old"]; old["rpm_limit"] != nil || old["tpm_limit"] != nil || fmt.Sprint(old["models"]) != "[]" || old["budget_duration"] != "4h" {
 		t.Fatalf("old key not cleared: %v", old)
 	}
-	if n, _ := svc.SyncKeys(ctx, info, grant(poolB), nil); n != 0 {
+	if n, _ := syncKeys(ctx, svc, info, grant(poolB), nil); n != 0 {
 		t.Fatalf("moved again: %d", n)
 	}
 	// No pool left: every key leaves its team, so the user's budget of 0 stops it, and its own budget becomes 0.
 	tally = KeyTally{}
-	if n, err := svc.SyncKeys(ctx, info, grant(), &tally); err != nil || n != 6 {
+	if n, err := syncKeys(ctx, svc, info, grant(), &tally); err != nil || n != 6 {
 		t.Fatalf("detach: %d %v", n, err)
 	}
 	if tally.Count("own", "none") != 3 || tally.Count("own", "pool") != 0 {
@@ -603,11 +612,11 @@ func TestSyncKeys(t *testing.T) {
 			t.Fatalf("key %s: %v", tok, k)
 		}
 	}
-	if n, _ := svc.SyncKeys(ctx, info, grant(), nil); n != 0 {
+	if n, _ := syncKeys(ctx, svc, info, grant(), nil); n != 0 {
 		t.Fatalf("detached again: %d", n)
 	}
 	// A project again: the keys come back into its pool, with its key budget.
-	if n, _ := svc.SyncKeys(ctx, info, grant(poolA), nil); n != 6 || f.team("old") != "t-a" || f.keys["old"]["max_budget"] != 0.5 {
+	if n, _ := syncKeys(ctx, svc, info, grant(poolA), nil); n != 6 || f.team("old") != "t-a" || f.keys["old"]["max_budget"] != 0.5 {
 		t.Fatalf("back: %d %v", n, f.keys["old"])
 	}
 }

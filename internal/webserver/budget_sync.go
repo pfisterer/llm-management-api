@@ -100,7 +100,7 @@ func (b *BudgetSync) Start(ctx context.Context) {
 	})
 }
 
-// Pass first brings every project's team in step, then goes through every LiteLLM user that is a person (has an email): writes their quota (budget 0) and moves their keys into pools they may draw from (keys.SyncKeys). A person whose access or projects cannot be read right now is skipped, never stopped. Returns how many writes it made (teams, quotas, keys).
+// Pass first brings every project's team in step, then reads every user and every key (two lists) and goes through every LiteLLM user that is a person (has an email): writes their quota (budget 0) and moves their keys into pools they may draw from (keys.SyncKeys). A person whose access or projects cannot be read right now is skipped, never stopped. Returns how many writes it made (teams, quotas, keys).
 func (b *BudgetSync) Pass(ctx context.Context) (int, error) {
 	if b.Quota.Projects == nil {
 		return 0, nil
@@ -123,6 +123,17 @@ func (b *BudgetSync) Pass(ctx context.Context) (int, error) {
 	users, err := b.Lite.ListUsers(ctx)
 	if err != nil {
 		return written, err
+	}
+	// Every person's keys from one list, not one /user/info per person (see litellm.ListKeys). A key made after this read is taken up by the next pass.
+	all, err := b.Lite.ListKeys(ctx)
+	if err != nil {
+		return written, err
+	}
+	keysOf := map[string][]litellm.Key{}
+	for _, k := range all {
+		if k.UserID != "" {
+			keysOf[k.UserID] = append(keysOf[k.UserID], k)
+		}
 	}
 	counts := &syncCounts{people: map[string]int{"with_access": 0, "without_access": 0}}
 	for _, u := range users {
@@ -148,7 +159,7 @@ func (b *BudgetSync) Pass(ctx context.Context) (int, error) {
 			b.Log.Infow("budget sync: quota set", "email", email, "projects", len(g.Pools))
 			written++
 		}
-		moved, err := b.Keys.SyncKeys(ctx, u, g, &counts.keys)
+		moved, err := b.Keys.SyncKeys(ctx, u, keysOf[u.UserID], g, &counts.keys)
 		written += moved
 		if err != nil {
 			b.Log.Warnw("budget sync: keys not in step", "email", email, "error", err)

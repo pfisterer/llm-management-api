@@ -73,7 +73,9 @@ type UserInfo struct {
 
 // Key is the part of a key record this service reads.
 type Key struct {
-	Token          string   `json:"token"`
+	Token string `json:"token"`
+	// UserID is the key's owner; "" for a key of no user (e.g. one made with the master key alone).
+	UserID         string   `json:"user_id"`
 	Alias          *string  `json:"key_alias"`
 	Spend          float64  `json:"spend"`
 	MaxBudget      *float64 `json:"max_budget"`
@@ -255,6 +257,30 @@ func (c *Client) TeamKeys(ctx context.Context, teamID string) ([]string, error) 
 			return nil, err
 		}
 		out = append(out, r.Keys...)
+		if page >= r.TotalPages || len(r.Keys) == 0 {
+			return out, nil
+		}
+	}
+}
+
+// ListKeys returns every key with its full record, page by page (at most 100 per page, LiteLLM refuses more); with the master key these are the keys of every user and of none. One list instead of /user/info per person: the budget sync needs every person's keys, and /user/info costs the backend far more CPU per call (11.12.2026: ~66 calls every pass held a backend pod at ~240m for half a minute and made its HPA scale up). A key that moved between pages while they were read is kept once.
+func (c *Client) ListKeys(ctx context.Context) ([]Key, error) {
+	var out []Key
+	seen := map[string]bool{}
+	for page := 1; ; page++ {
+		var r struct {
+			Keys       []Key `json:"keys"`
+			TotalPages int   `json:"total_pages"`
+		}
+		if err := c.do(ctx, http.MethodGet, fmt.Sprintf("/key/list?return_full_object=true&page=%d&size=100", page), nil, &r); err != nil {
+			return nil, err
+		}
+		for _, k := range r.Keys {
+			if k.Token != "" && !seen[k.Token] {
+				seen[k.Token] = true
+				out = append(out, k)
+			}
+		}
 		if page >= r.TotalPages || len(r.Keys) == 0 {
 			return out, nil
 		}

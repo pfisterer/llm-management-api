@@ -59,11 +59,14 @@ func (s *Server) putTreeProject(c *gin.Context) {
 		abortMachine(c, http.StatusBadRequest, "invalid", "Ungültiger Inhalt.")
 		return
 	}
-	st, err := s.ws.UpsertFromTree(c.Request.Context(), c.Param("node"), tp)
+	st, changed, err := s.ws.UpsertTreeProject(c.Request.Context(), c.Param("node"), tp)
+	// The tree sends every project every 5 minutes: only a project that was written nudges the budget sync, else each round of the tree ran a whole pass (two, as nudges during a pass queue the next) against LiteLLM's backend (KubeHpaMaxedOut, 11.12.2026). Changes in groups behind a member token reach LiteLLM with the sync's own interval.
+	if changed {
+		s.treeChanged()
+	}
 	if s.fail(c, projectErrors, "workspace project", err) {
 		return
 	}
-	s.treeChanged()
 	c.JSON(http.StatusOK, st)
 }
 

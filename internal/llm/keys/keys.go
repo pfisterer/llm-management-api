@@ -672,12 +672,8 @@ func workspaceOf(k litellm.Key) (string, bool) {
 	return ws, ok && ws != ""
 }
 
-// SyncKeys keeps the keys of a LiteLLM user in their pools (a workspace key only in its own project's, see workspaceOf): a key outside the person's pools (in a project they lost, or in none) moves to their default project. Without any pool, keys are taken out of their team instead (team_id null): they are then personal keys, and the user's budget of 0 stops them; when the person gets a project again, the next pass moves them in. It also gives every key the short-term budget of its pool — of the pool it is in or is moved to; a key left outside every pool gets 0 — and clears rate limits and models of the key's own (from before, or set in LiteLLM's UI), so only the team's apply. Returns how many writes it made (a move and its budget count as one each). Every key it keeps is counted in tally (nil = not counted), as it is after the pass.
-func (s *Service) SyncKeys(ctx context.Context, info litellm.UserInfo, g Grant, tally *KeyTally) (int, error) {
-	_, keys, found, err := s.lite.GetUser(ctx, info.UserID)
-	if err != nil || !found {
-		return 0, err
-	}
+// SyncKeys keeps the keys of a LiteLLM user in their pools (a workspace key only in its own project's, see workspaceOf): a key outside the person's pools (in a project they lost, or in none) moves to their default project. Without any pool, keys are taken out of their team instead (team_id null): they are then personal keys, and the user's budget of 0 stops them; when the person gets a project again, the next pass moves them in. It also gives every key the short-term budget of its pool — of the pool it is in or is moved to; a key left outside every pool gets 0 — and clears rate limits and models of the key's own (from before, or set in LiteLLM's UI), so only the team's apply. Returns how many writes it made (a move and its budget count as one each). Every key it keeps is counted in tally (nil = not counted), as it is after the pass. keys are the user's keys as LiteLLM has them now, read by the caller (the budget sync reads all keys with one litellm.ListKeys).
+func (s *Service) SyncKeys(ctx context.Context, info litellm.UserInfo, keys []litellm.Key, g Grant, tally *KeyTally) (int, error) {
 	def, hasPool := g.defaultPool(info)
 	writes := 0
 	for _, k := range keys {

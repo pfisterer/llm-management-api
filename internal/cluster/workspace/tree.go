@@ -121,12 +121,18 @@ func grantedClasses(tp TreeProject) []string {
 
 // UpsertFromTree creates or updates the project of a tree node with what the tree says. A new project gets every profile it can use and moderate limits per person, which its managers may change.
 func (s *Service) UpsertFromTree(ctx context.Context, node string, tp TreeProject) (TreeStatus, error) {
+	st, _, err := s.UpsertTreeProject(ctx, node, tp)
+	return st, err
+}
+
+// UpsertTreeProject is UpsertFromTree and also reports whether the project was written (new, or something of it changed), true even when only reading its status afterwards failed. The tree sends every project on each of its passes (every 5 minutes); only a written one is news for the budget sync.
+func (s *Service) UpsertTreeProject(ctx context.Context, node string, tp TreeProject) (TreeStatus, bool, error) {
 	if strings.TrimSpace(node) == "" {
-		return TreeStatus{}, invalid("Knoten fehlt.", "The node is missing.")
+		return TreeStatus{}, false, invalid("Knoten fehlt.", "The node is missing.")
 	}
 	cur, exists, err := s.byNode(ctx, node)
 	if err != nil {
-		return TreeStatus{}, err
+		return TreeStatus{}, false, err
 	}
 	classes := grantedClasses(tp)
 	p := cur
@@ -180,18 +186,19 @@ func (s *Service) UpsertFromTree(ctx context.Context, node string, tp TreeProjec
 	budgets := slices.DeleteFunc(slices.Clone(p.Budgets), func(b Budget) bool { return b.Tree })
 	for _, b := range tp.Budgets {
 		if !windows[b.Window].tree {
-			return TreeStatus{}, invalid("Budget aus dem Baum mit Fenster %q: der Budgetbaum vergibt Mengen je %s.", "Budget from the tree with window %q: the budget tree grants amounts per %s.", b.Window, strings.Join(treeWindows, ", "))
+			return TreeStatus{}, false, invalid("Budget aus dem Baum mit Fenster %q: der Budgetbaum vergibt Mengen je %s.", "Budget from the tree with window %q: the budget tree grants amounts per %s.", b.Window, strings.Join(treeWindows, ", "))
 		}
 		budgets = append(budgets, Budget{Unit: b.Unit, GPUClass: b.GPUClass, Window: b.Window, Amount: b.Amount, Tree: true})
 	}
 	p.Budgets = budgets
 	if err := s.validate(&p); err != nil {
-		return TreeStatus{}, err
+		return TreeStatus{}, false, err
 	}
 	p.UpdatedBy = "tree"
 	if exists && sameContent(p, cur) {
 		// The tree sends every project on each pass; an unchanged one is not written, so its version (UpdatedAt) stays and a manager editing it meanwhile is not refused for nothing (Update, ErrConflict).
-		return s.treeStatus(ctx, cur)
+		st, err := s.treeStatus(ctx, cur)
+		return st, false, err
 	}
 	if exists {
 		err = s.store.Update(ctx, &p)
@@ -200,9 +207,10 @@ func (s *Service) UpsertFromTree(ctx context.Context, node string, tp TreeProjec
 		err = s.store.Create(ctx, &p)
 	}
 	if err != nil {
-		return TreeStatus{}, err
+		return TreeStatus{}, false, err
 	}
-	return s.treeStatus(ctx, p)
+	st, err := s.treeStatus(ctx, p)
+	return st, true, err
 }
 
 // DeleteFromTree removes the project of a tree node; ErrNotFound when there is none. Its usage stays booked.

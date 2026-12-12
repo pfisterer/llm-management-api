@@ -50,6 +50,10 @@ func TestBudgetSyncPass(t *testing.T) {
 	if err != nil || n != 8 {
 		t.Fatalf("pass: %d %v", n, err)
 	}
+	// The keys come from one list, not from /user/info per person (which cost LiteLLM's backend a CPU spike every pass).
+	if f.calls["/user/info"] != 0 || f.calls["/key/list"] == 0 {
+		t.Fatalf("pass read the keys per person: %v", f.calls)
+	}
 	if tm := f.teams["t-1"]; tm["max_budget"] != 30*keys.DollarsPerMTokens || tm["rpm_limit"] != 60.0 || tm["tpm_limit"] != 200000.0 || fmt.Sprint(tm["models"]) != "[chat-default]" {
 		t.Fatalf("project team: %v", tm)
 	}

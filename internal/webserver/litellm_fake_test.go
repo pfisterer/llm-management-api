@@ -17,10 +17,11 @@ type fakeLite struct {
 	keys  map[string]map[string]any // token -> key; "key" holds a secret chosen by the caller
 	teams map[string]map[string]any
 	n     int
+	calls map[string]int // path -> how often it was called
 }
 
 func newFakeLite(t *testing.T) (*fakeLite, *httptest.Server) {
-	f := &fakeLite{users: map[string]map[string]any{}, keys: map[string]map[string]any{}, teams: map[string]map[string]any{}}
+	f := &fakeLite{users: map[string]map[string]any{}, keys: map[string]map[string]any{}, teams: map[string]map[string]any{}, calls: map[string]int{}}
 	srv := httptest.NewServer(f)
 	t.Cleanup(srv.Close)
 	return f, srv
@@ -54,6 +55,7 @@ func (f *fakeLite) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	var body map[string]any
 	_ = json.NewDecoder(r.Body).Decode(&body)
 	q := r.URL.Query()
+	f.calls[r.URL.Path]++
 	switch r.URL.Path {
 	case "/user/info":
 		u, ok := f.users[q.Get("user_id")]
@@ -107,6 +109,15 @@ func (f *fakeLite) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	case "/key/list":
+		if q.Get("return_full_object") == "true" {
+			// Every key, its full record (budget sync); one page is enough here.
+			list := []map[string]any{}
+			for _, k := range f.keys {
+				list = append(list, k)
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"keys": list, "total_pages": 1})
+			return
+		}
 		toks := []string{}
 		for tok, k := range f.keys {
 			if k["team_id"] == q.Get("team_id") {

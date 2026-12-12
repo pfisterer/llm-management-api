@@ -69,6 +69,33 @@ func TestTreeAPI(t *testing.T) {
 	}
 }
 
+// The tree sends every project every 5 minutes: only a PUT that creates or changes a project, and a DELETE, nudge the budget sync; a project sent unchanged does not.
+func TestTreePutNudgesOnlyOnChange(t *testing.T) {
+	ws := workspace.NewService(workspace.NewMemoryStore(), workspace.Config{Profiles: []workspace.Profile{{Slug: "cpu", Name: "CPU"}}},
+		func(context.Context) ([]workspace.Running, error) { return nil, nil })
+	ws.SetGPUClasses(func(context.Context) ([]workspace.GPUClass, error) { return []workspace.GPUClass{{ID: "l4-3q"}}, nil })
+	nudges := 0
+	h := New(Options{DevMode: true, DevAuthUser: testDevUser, Workspaces: ws, TreeToken: "tree-secret", OnTreeChange: func() { nudges++ }, Log: zap.NewNop().Sugar()}).Router()
+	body := `{"name": "Kurs", "members": [{"token": "user:o@dhbw.de"}], "llm_mtokens": 80}`
+	for i, want := range []int{1, 1, 1} {
+		if code, out := treeDo(h, "PUT", "/v1/tree/projects/p_1", "tree-secret", body); code != http.StatusOK {
+			t.Fatalf("put %d: %d %s", i, code, out)
+		}
+		if nudges != want {
+			t.Fatalf("after put %d: %d nudges, want %d", i, nudges, want)
+		}
+	}
+	if code, _ := treeDo(h, "PUT", "/v1/tree/projects/p_1", "tree-secret", `{"name": "Kurs", "members": [{"token": "user:o@dhbw.de"}], "llm_mtokens": 90}`); code != http.StatusOK || nudges != 2 {
+		t.Fatalf("changed tokens: %d, %d nudges", code, nudges)
+	}
+	if code, _ := treeDo(h, "PUT", "/v1/tree/projects/p_2", "tree-secret", `{"name": "x", "gpus_by_class": {"h100": 1}}`); code != http.StatusBadRequest || nudges != 2 {
+		t.Fatalf("refused put: %d, %d nudges", code, nudges)
+	}
+	if code, _ := treeDo(h, "DELETE", "/v1/tree/projects/p_1", "tree-secret", ""); code != http.StatusNoContent || nudges != 3 {
+		t.Fatalf("delete: %d, %d nudges", code, nudges)
+	}
+}
+
 // The pools are the person's projects with tokens, with the project's rate limits or the defaults, and the base models plus the project's own; without tokens there is no LLM.
 func TestLLMQuota(t *testing.T) {
 	ctx := context.Background()

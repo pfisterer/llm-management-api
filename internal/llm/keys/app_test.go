@@ -47,7 +47,7 @@ func TestEnsureAppUserKey(t *testing.T) {
 	f.keyBy(want)["team_id"] = "t-a"
 	info, _, _, _ := svc.lite.GetUser(ctx, "kc-abc")
 	var tally KeyTally
-	if writes, err := svc.SyncKeys(ctx, info, grant(poolA, poolB), &tally); err != nil || writes == 0 {
+	if writes, err := syncKeys(ctx, svc, info, grant(poolA, poolB), &tally); err != nil || writes == 0 {
 		t.Fatalf("sync: %d writes, %v", writes, err)
 	}
 	if k := f.keyBy(want); k == nil || k["team_id"] != "t-b" {
