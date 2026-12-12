@@ -11,7 +11,6 @@ import (
 	_ "time/tzdata" // Europe/Berlin for the end of a maintenance in the refusals, also in an image without zoneinfo
 
 	"github.com/pfisterer/cloud-self-service-golib/msg"
-	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 )
 
@@ -162,12 +161,12 @@ func (m *MemoryJobStore) SetMaintenance(_ context.Context, x Maintenance) error 
 }
 
 func (g *GormJobStore) Maintenance(ctx context.Context) (Maintenance, error) {
-	var m Maintenance
-	err := g.db.WithContext(ctx).First(&m, "id = 1").Error
-	if errors.Is(err, gorm.ErrRecordNotFound) {
-		return Maintenance{}, nil
+	// Find, not First: no row (never switched) is the normal case, and First would log it as "record not found" at every read.
+	var rows []Maintenance
+	if err := g.db.WithContext(ctx).Where("id = 1").Limit(1).Find(&rows).Error; err != nil || len(rows) == 0 {
+		return Maintenance{}, err
 	}
-	return m, err
+	return rows[0], nil
 }
 
 func (g *GormJobStore) SetMaintenance(ctx context.Context, m Maintenance) error {
