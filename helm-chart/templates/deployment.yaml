@@ -210,6 +210,16 @@ spec:
               valueFrom: {secretKeyRef: {name: {{ $secret }}, key: fileserver-token}}
             {{- end }}
             {{- end }}
+            {{- with .Values.notify }}
+            {{- if .url }}
+            - {name: NOTIFY_URL, value: {{ .url | quote }}}
+            - name: NOTIFY_TOKEN
+              valueFrom: {secretKeyRef: {name: {{ $secret }}, key: notify-token}}
+            {{- end }}
+            {{- end }}
+            - {name: MANY_FILES_NOTIFY, value: {{ .Values.gpu.manyFiles.mode | default "log" | quote }}}
+            - {name: MANY_FILES_MIN_READ, value: {{ .Values.gpu.manyFiles.minRead | default 100 | quote }}}
+            - {name: MANY_FILES_ESCALATE_HOURS, value: {{ .Values.gpu.manyFiles.escalateHours | default 336 | quote }}}
             - name: RESEARCH_PSEUDONYM_KEY
               valueFrom: {secretKeyRef: {name: {{ $secret }}, key: research-pseudonym-key, optional: true}}
             - {name: RESEARCH_RETENTION_DAYS, value: {{ .Values.gpu.researchRetentionDays | int64 | quote }}}

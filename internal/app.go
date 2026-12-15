@@ -18,12 +18,14 @@ import (
 	"github.com/pfisterer/cloud-self-service-golib/httpx"
 	"github.com/pfisterer/cloud-self-service-golib/logging"
 	"github.com/pfisterer/cloud-self-service-golib/msg"
+	"github.com/pfisterer/cloud-self-service-golib/notify"
 	"github.com/pfisterer/cloud-self-service-golib/oidcauth"
 	"github.com/pfisterer/cloud-self-service-golib/retry"
 	"github.com/pfisterer/cloud-self-service-golib/token"
 	"github.com/pfisterer/cloud-self-service-golib/tokengorm"
 	"github.com/pfisterer/llm-management-api/internal/access"
 	"github.com/pfisterer/llm-management-api/internal/cluster/gpu"
+	"github.com/pfisterer/llm-management-api/internal/cluster/manyfiles"
 	"github.com/pfisterer/llm-management-api/internal/cluster/research"
 	"github.com/pfisterer/llm-management-api/internal/cluster/usage"
 	"github.com/pfisterer/llm-management-api/internal/cluster/workspace"
@@ -695,6 +697,15 @@ func run(cfg Config, log *zap.SugaredLogger) error {
 		// The fileserver (fileserver.go): every minute the sessions whose owner is gone end and the agent gets the whole state.
 		if gpuSvc.Fileserver() {
 			fl := &fileserverLoop{gpu: gpuSvc, ws: wsSvc, access: accessSvc, usage: st.usage, bookTo: bookTo, remove: cfg.GroupDirsRemove, log: log}
+			if m := cfg.ManyFiles.Mode; m == manyfiles.ModeLog || m == manyfiles.ModeOn {
+				var mfStore manyfiles.Store = manyfiles.NewMemoryStore()
+				if st.db != nil {
+					if mfStore, err = manyfiles.NewGormStore(st.db); err != nil {
+						return fmt.Errorf("many files: %w", err)
+					}
+				}
+				fl.manyFiles = manyfiles.New(cfg.ManyFiles, mfStore, notify.New(ctx, notifySource, cfg.NotifyURL, cfg.NotifyToken, log), wsSvc, log)
+			}
 			background.Every(ctx, log, "fileserver", time.Minute, true, fl.run)
 		} else if cfg.FileserverURL != "" {
 			return errors.New("FILESERVER_URL needs WORKSPACE_CREDENTIALS_KEY")

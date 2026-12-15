@@ -31,6 +31,8 @@ secrets:
   workspaceCredentialsKey: ""
   # Bearer token of the fileserver's agent (gpu.fileserver).
   fileserverToken: ""
+  # Service token at the notification service (notify.url), its serviceTokens entry llm-management-api.
+  notifyToken: ""
   # Token of the robot account gpu.harborScanUser (reads Harbor's vulnerability scans); empty = anonymously.
   harborScanToken: ""
   # Token of the robot account gpu.imageCleanup.user (deletes images of environments that are gone from Harbor's project envs).
@@ -167,6 +169,11 @@ gpu:
     url: ""
     address: ""
     ca: ""
+  # Directories with many files on the fileserver (internal/cluster/manyfiles): the agent finds them every night, mode off, log (only logs what it would send) or on (tells the person whose home it is, after escalateHours the project's managers too; shared and group folders go to the managers). Only directories with at least minRead files read in the last 7 days count. Needs notify.url for on.
+  manyFiles:
+    mode: log
+    minRead: 100
+    escalateHours: 336
   # Image cleanup: a sweep every intervalMinutes deletes from Harbor's project envs the artifacts no environment and no project names any more, once they were neither pushed nor pulled for minAgeDays; dryRun only logs what would go (metrics aiaas_image_cleanup_*). Deleting needs user and secrets.harborCleanupToken: a robot account with list and delete on repositories and artifacts in envs (robot$envs+cleanup); without it the cleanup stays a dry run. Never touches other projects (platform).
   imageCleanup:
     enabled: true
@@ -209,3 +216,7 @@ nodeSelector: {}
 resources:
   requests: {cpu: 20m, memory: 32Mi}
   limits: {memory: 256Mi}
+
+# Notification service (pdns-bwcloud/notifications): POST <url>/v1/events with secrets.notifyToken; empty url = nothing is sent.
+notify:
+  url: ""

@@ -13,6 +13,7 @@ import (
 	"github.com/joho/godotenv"
 	"github.com/pfisterer/cloud-self-service-golib/envconf"
 	"github.com/pfisterer/llm-management-api/internal/cluster/gpu"
+	"github.com/pfisterer/llm-management-api/internal/cluster/manyfiles"
 	"github.com/pfisterer/llm-management-api/internal/webserver"
 )
 
@@ -84,6 +85,10 @@ type Config struct {
 	FileserverToken   string
 	FileserverCA      string
 	FileserverAddress string
+	// Notification service (pdns-bwcloud/notifications): URL and service token; empty URL = nothing is sent. ManyFiles is the rule for directories with many files on the fileserver (internal/cluster/manyfiles): MANY_FILES_NOTIFY off, log (default: only logs what it would send) or on.
+	NotifyURL   string
+	NotifyToken string
+	ManyFiles   manyfiles.Config
 	// Workspaces (docs/bauplan.md, Stufe 4): profile catalogue and GPU classes as JSON (workspace.Config); empty = defaults from the GPU part.
 	WorkspacesJSON string
 	// WorkspaceCredentialsKey seals the projects' tokens for private repositories and registries (base64, 32 bytes); empty = no credentials.
@@ -263,6 +268,14 @@ func LoadConfig() (Config, error) {
 	cfg.FileserverToken = envconf.String("FILESERVER_TOKEN", "")
 	cfg.FileserverCA = envconf.String("FILESERVER_CA", "")
 	cfg.FileserverAddress = envconf.String("FILESERVER_ADDRESS", "")
+	cfg.NotifyURL = strings.TrimRight(envconf.String("NOTIFY_URL", ""), "/")
+	cfg.NotifyToken = envconf.String("NOTIFY_TOKEN", "")
+	cfg.ManyFiles = manyfiles.Config{
+		Mode:          envconf.String("MANY_FILES_NOTIFY", manyfiles.ModeLog),
+		MinRead:       envconf.Int("MANY_FILES_MIN_READ", 100),
+		EscalateHours: envconf.Int("MANY_FILES_ESCALATE_HOURS", 336),
+		Homepage:      envconf.String("MANY_FILES_HOMEPAGE", "https://dhbw.cloud"),
+	}
 	cfg.TreeToken = envconf.String("TREE_API_TOKEN", "")
 	apps, err := webserver.ParseApps(envconf.String("APP_KEYS", ""))
 	if err != nil {
@@ -305,6 +318,17 @@ func LoadConfig() (Config, error) {
 
 func (c Config) validate() error {
 	var missing []string
+	switch c.ManyFiles.Mode {
+	case "", manyfiles.ModeOff, manyfiles.ModeLog, manyfiles.ModeOn: // "" (a Config built in code) is off
+	default:
+		return fmt.Errorf("MANY_FILES_NOTIFY must be off, log or on, not %q", c.ManyFiles.Mode)
+	}
+	if c.ManyFiles.EscalateHours < 0 || c.ManyFiles.EscalateHours > 8760 {
+		return fmt.Errorf("MANY_FILES_ESCALATE_HOURS must be between 0 and 8760")
+	}
+	if c.NotifyURL != "" && c.NotifyToken == "" {
+		missing = append(missing, "NOTIFY_TOKEN")
+	}
 	if !c.DevMode {
 		if c.OIDCIssuerURL == "" {
 			missing = append(missing, "OIDC_ISSUER_URL")

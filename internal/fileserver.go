@@ -13,10 +13,14 @@ import (
 	"github.com/pfisterer/llm-management-api/internal/access"
 	"github.com/pfisterer/llm-management-api/internal/cluster/fileserver"
 	"github.com/pfisterer/llm-management-api/internal/cluster/gpu"
+	"github.com/pfisterer/llm-management-api/internal/cluster/manyfiles"
 	"github.com/pfisterer/llm-management-api/internal/cluster/research"
 	"github.com/pfisterer/llm-management-api/internal/cluster/usage"
 	"github.com/pfisterer/llm-management-api/internal/cluster/workspace"
 )
+
+// notifySource names this service in the events it sends to the notification service.
+const notifySource = "llm-management-api"
 
 // fileserverBookEvery is how often the fileserver's sizes are booked and its group folders and gone projects are removed; the state push runs every minute.
 const fileserverBookEvery = 15 * time.Minute
@@ -46,6 +50,8 @@ type fileserverLoop struct {
 	log      *zap.SugaredLogger
 	lastBook time.Time
 	people   map[string][]string // who used each project in the last year, as of lastBook
+	// manyFiles tells people about directories with many files that are in use, from the agent's nightly scan; nil = off.
+	manyFiles *manyfiles.Service
 }
 
 func (l *fileserverLoop) run(ctx context.Context) {
@@ -60,8 +66,11 @@ func (l *fileserverLoop) run(ctx context.Context) {
 			l.people = people
 		}
 	}
+	homes := map[string]string{} // home directory → person, for the many-files rule
 	projects, err := l.ws.FileserverProjects(ctx, l.people, func(ctx context.Context, email string) workspace.Home {
-		return workspace.Home{Dir: gpu.HubUserSlug(email), Tokens: l.access.Who(ctx, email).Tokens}
+		dir := gpu.HubUserSlug(email)
+		homes[dir] = email
+		return workspace.Home{Dir: dir, Tokens: l.access.Who(ctx, email).Tokens}
 	})
 	if err != nil {
 		l.log.Warnw("fileserver: projects not readable, no push", "error", err)
@@ -79,6 +88,12 @@ func (l *fileserverLoop) run(ctx context.Context) {
 	}
 	for _, e := range reply.Errors {
 		l.log.Warnw("fileserver: step failed", "error", e)
+	}
+	if l.manyFiles != nil && reply.ScannedAt != nil {
+		l.manyFiles.Handle(ctx, reply.Findings, *reply.ScannedAt, func(home string) (string, bool) {
+			p, ok := homes[home]
+			return p, ok
+		})
 	}
 	if !book {
 		return
