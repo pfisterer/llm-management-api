@@ -122,7 +122,7 @@ func TestProjectImageScriptBuild(t *testing.T) {
 	}
 }
 
-// With the cache's variables (withBuildPyPICache) the Dockerfile declares them as build arguments right after FROM and buildctl gets their values; without them neither.
+// With the cache's variables (withBuildPyPICache) the installing RUN steps mount them as BuildKit secrets and buildctl gets them from its environment, so neither the Dockerfile nor buildctl's arguments carry the URL; without them neither.
 func TestProjectImageScriptPyPICache(t *testing.T) {
 	bash, err := exec.LookPath("bash")
 	if err != nil {
@@ -151,9 +151,10 @@ func TestProjectImageScriptPyPICache(t *testing.T) {
 		}
 		args, _ := os.ReadFile(filepath.Join(dir, "args"))
 		dockerfile, _ := os.ReadFile(filepath.Join(dir, "dockerfile", "Dockerfile"))
-		declared := strings.HasPrefix(string(dockerfile), "FROM reg/platform/base-python:v1\nARG PIP_INDEX_URL\nARG PIP_TRUSTED_HOST\nARG UV_DEFAULT_INDEX\n")
-		passed := strings.Contains(string(args), "--opt build-arg:PIP_INDEX_URL=http://c/index/ --opt build-arg:PIP_TRUSTED_HOST=c --opt build-arg:UV_DEFAULT_INDEX=http://c/index/")
-		if declared != cache || passed != cache || (!cache && strings.Contains(string(dockerfile)+string(args), "PIP_INDEX_URL")) {
+		declared := strings.Contains(string(dockerfile), "RUN --mount=type=secret,id=PIP_INDEX_URL,env=PIP_INDEX_URL --mount=type=secret,id=PIP_TRUSTED_HOST,env=PIP_TRUSTED_HOST --mount=type=secret,id=UV_DEFAULT_INDEX,env=UV_DEFAULT_INDEX pip install --no-cache-dir -r ")
+		passed := strings.Contains(string(args), "--secret id=PIP_INDEX_URL,env=PIP_INDEX_URL --secret id=PIP_TRUSTED_HOST,env=PIP_TRUSTED_HOST --secret id=UV_DEFAULT_INDEX,env=UV_DEFAULT_INDEX")
+		leaked := strings.Contains(string(dockerfile)+string(args), "http://c")
+		if declared != cache || passed != cache || leaked || (!cache && strings.Contains(string(dockerfile)+string(args), "PIP_INDEX_URL")) {
 			t.Errorf("cache %v: Dockerfile %s\nargs %s", cache, dockerfile, args)
 		}
 	}

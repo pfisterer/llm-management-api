@@ -41,6 +41,11 @@ done
 const projectImageScript = "set -euo pipefail\nif [ -z \"${PRECLONED:-}\" ]; then\n" + projectImageClone + `git -C "$REPO_DIR" checkout --quiet "$GIT_COMMIT"
 fi
 REPO_DIR=${REPO_DIR:-/tmp/repo}
+# The cluster's PyPI cache, set by the service only while it answers (withBuildPyPICache): each RUN step that installs gets its variables as BuildKit secrets mounted into its environment, so pip and uv use the cache while the image keeps neither the variables nor, in its history, the URL with the cache's credentials; secrets are not part of the build cache's key either.
+pypi=""
+if [ -n "${PIP_INDEX_URL:-}" ]; then
+  pypi="--mount=type=secret,id=PIP_INDEX_URL,env=PIP_INDEX_URL --mount=type=secret,id=PIP_TRUSTED_HOST,env=PIP_TRUSTED_HOST --mount=type=secret,id=UV_DEFAULT_INDEX,env=UV_DEFAULT_INDEX "
+fi
 dir="$REPO_DIR"
 for d in binder .binder; do if [ -d "$REPO_DIR/$d" ]; then dir="$REPO_DIR/$d"; break; fi; done
 if [ -f "$dir/Dockerfile" ]; then
@@ -54,12 +59,6 @@ fi
 mkdir -p /tmp/dockerfile
 {
   echo "FROM $BASE_IMAGE"
-  # The cluster's PyPI cache, set by the service only while it answers (withBuildPyPICache): build arguments reach pip and uv in the RUN steps, and the image does not keep them as variables.
-  if [ -n "${PIP_INDEX_URL:-}" ]; then
-    echo 'ARG PIP_INDEX_URL'
-    echo 'ARG PIP_TRUSTED_HOST'
-    echo 'ARG UV_DEFAULT_INDEX'
-  fi
   if [ -f "$dir/apt.txt" ]; then
     echo 'USER root'
     echo 'COPY apt.txt /tmp/dhbw/apt.txt'
@@ -69,15 +68,15 @@ mkdir -p /tmp/dockerfile
   if [ -f "$dir/environment.yml" ]; then
     echo 'COPY --chown=${NB_UID}:${NB_GID} environment.yml /tmp/dhbw/environment.yml'
     # The base keeps its Python: a python pin in the file (e.g. python=3.12) cannot be met by updating the base environment, so it is dropped.
-    echo 'RUN sed -i -E "/^[[:space:]]*-[[:space:]]*python([[:space:]]*[<>=!~].*)?[[:space:]]*$/d" /tmp/dhbw/environment.yml && mamba env update -n base -f /tmp/dhbw/environment.yml && mamba clean --all -f -y'
+    echo "RUN $pypi"'sed -i -E "/^[[:space:]]*-[[:space:]]*python([[:space:]]*[<>=!~].*)?[[:space:]]*$/d" /tmp/dhbw/environment.yml && mamba env update -n base -f /tmp/dhbw/environment.yml && mamba clean --all -f -y'
   fi
   if [ -f "$dir/requirements.txt" ]; then
     echo 'COPY --chown=${NB_UID}:${NB_GID} requirements.txt /tmp/dhbw/requirements.txt'
-    echo 'RUN pip install --no-cache-dir -r /tmp/dhbw/requirements.txt'
+    echo "RUN $pypi"'pip install --no-cache-dir -r /tmp/dhbw/requirements.txt'
   fi
   if [ -f "$dir/postBuild" ]; then
     echo 'COPY --chown=${NB_UID}:${NB_GID} postBuild /tmp/dhbw/postBuild'
-    echo 'RUN bash /tmp/dhbw/postBuild'
+    echo "RUN $pypi"'bash /tmp/dhbw/postBuild'
   fi
   # As root, as in the Jupyter images: the person may not change the group of files the base or a step left to root (e.g. ~/.ipython).
   echo 'USER root'
@@ -88,12 +87,12 @@ mkdir -p /tmp/dockerfile
 cat /tmp/dockerfile/Dockerfile
 out="type=image,name=$IMAGE,push=true"
 if [ "${PUSH_BY_DIGEST:-}" = 1 ]; then out="$out,push-by-digest=true,name-canonical=true"; fi
-pypi=()
-if [ -n "${PIP_INDEX_URL:-}" ]; then
-  echo "PyPI-Cache: $PIP_INDEX_URL"
-  pypi=(--opt "build-arg:PIP_INDEX_URL=$PIP_INDEX_URL" --opt "build-arg:PIP_TRUSTED_HOST=${PIP_TRUSTED_HOST:-}" --opt "build-arg:UV_DEFAULT_INDEX=${UV_DEFAULT_INDEX:-}")
+secrets=()
+if [ -n "$pypi" ]; then
+  echo "PyPI-Cache: ${PIP_TRUSTED_HOST:-}"
+  secrets=(--secret id=PIP_INDEX_URL,env=PIP_INDEX_URL --secret id=PIP_TRUSTED_HOST,env=PIP_TRUSTED_HOST --secret id=UV_DEFAULT_INDEX,env=UV_DEFAULT_INDEX)
 fi
-buildctl-daemonless.sh build --progress=plain --frontend dockerfile.v0 --local context="$dir" --local dockerfile=/tmp/dockerfile ${pypi[@]+"${pypi[@]}"} \
+buildctl-daemonless.sh build --progress=plain --frontend dockerfile.v0 --local context="$dir" --local dockerfile=/tmp/dockerfile ${secrets[@]+"${secrets[@]}"} \
   --opt "platform=linux/${BUILD_ARCH:-amd64}" --output "$out" --metadata-file /tmp/build-metadata.json \
   --export-cache "type=registry,ref=$R2D_BUILDKIT_CACHE-course,mode=max" --import-cache "type=registry,ref=$R2D_BUILDKIT_CACHE-course"
 if [ "${PUSH_BY_DIGEST:-}" = 1 ]; then
