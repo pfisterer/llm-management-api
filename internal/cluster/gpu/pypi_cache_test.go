@@ -61,3 +61,20 @@ func waitFor(t *testing.T, cond func() bool) {
 	}
 	t.Fatal("condition not reached")
 }
+
+// A build job gets the cache's variables in its build container only when there are some.
+func TestBuildJobPyPICache(t *testing.T) {
+	envOf := func(job map[string]any) string {
+		b, _ := json.Marshal(list(obj(obj(obj(job, "spec"), "template"), "spec"), "containers")[0].(map[string]any)["env"])
+		return string(b)
+	}
+	job := buildJob(Config{}, "b", "builder", Environment{}, "ml", "amd64", "reg/envs/ml:1", "", false)
+	withBuildPyPICache(job, nil)
+	if strings.Contains(envOf(job), "PIP_INDEX_URL") {
+		t.Fatalf("cache without variables: %s", envOf(job))
+	}
+	withBuildPyPICache(job, []any{envVar("PIP_INDEX_URL", "http://c/index/")})
+	if !strings.Contains(envOf(job), `{"name":"PIP_INDEX_URL","value":"http://c/index/"}`) || !strings.Contains(envOf(job), "GIT_URL") {
+		t.Errorf("build env %s", envOf(job))
+	}
+}

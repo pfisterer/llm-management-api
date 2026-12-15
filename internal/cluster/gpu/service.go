@@ -336,7 +336,9 @@ func (s *Service) startBuildIfMissing(ctx context.Context, e *Environment, slug,
 				return err
 			}
 		}
-		uid, err := s.builds.createJob(ctx, s.cfg.BuildNamespace, buildJob(s.cfg, b.name, builder, *e, slug, b.arch, b.image, b.cache, e.Platforms != ""))
+		job := buildJob(s.cfg, b.name, builder, *e, slug, b.arch, b.image, b.cache, e.Platforms != "")
+		withBuildPyPICache(job, s.pypiEnv())
+		uid, err := s.builds.createJob(ctx, s.cfg.BuildNamespace, job)
 		if errors.Is(err, errAlreadyExists) {
 			// Someone else builds the same repository and commit (for a private one: the same project): share the job.
 			continue

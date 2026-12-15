@@ -121,3 +121,40 @@ func TestProjectImageScriptBuild(t *testing.T) {
 		}
 	}
 }
+
+// With the cache's variables (withBuildPyPICache) the Dockerfile declares them as build arguments right after FROM and buildctl gets their values; without them neither.
+func TestProjectImageScriptPyPICache(t *testing.T) {
+	bash, err := exec.LookPath("bash")
+	if err != nil {
+		t.Skip("bash not available")
+	}
+	for _, cache := range []bool{false, true} {
+		dir := t.TempDir()
+		bin := filepath.Join(dir, "bin")
+		if err := os.Mkdir(bin, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		git := "#!/bin/sh\nif [ \"$1\" = clone ]; then mkdir -p \"$5\" && echo numpy > \"$5/requirements.txt\"; fi\n"
+		buildctl := "#!/bin/sh\necho \"$@\" > " + dir + "/args\n"
+		for name, body := range map[string]string{"git": git, "buildctl-daemonless.sh": buildctl} {
+			if err := os.WriteFile(filepath.Join(bin, name), []byte(body), 0o755); err != nil {
+				t.Fatal(err)
+			}
+		}
+		cmd := exec.Command(bash, "-c", strings.ReplaceAll(projectImageScript, "/tmp/", dir+"/"))
+		cmd.Env = append(os.Environ(), "PATH="+bin+":"+os.Getenv("PATH"), "GIT_URL=https://example.org/r", "GIT_COMMIT=abc", "GIT_BRANCH=main", "BASE_IMAGE=reg/platform/base-python:v1", "IMAGE=reg/envs/r", "R2D_BUILDKIT_CACHE=reg/envs/buildcache:r")
+		if cache {
+			cmd.Env = append(cmd.Env, "PIP_INDEX_URL=http://c/index/", "PIP_TRUSTED_HOST=c", "UV_DEFAULT_INDEX=http://c/index/")
+		}
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("script: %v\n%s", err, out)
+		}
+		args, _ := os.ReadFile(filepath.Join(dir, "args"))
+		dockerfile, _ := os.ReadFile(filepath.Join(dir, "dockerfile", "Dockerfile"))
+		declared := strings.HasPrefix(string(dockerfile), "FROM reg/platform/base-python:v1\nARG PIP_INDEX_URL\nARG PIP_TRUSTED_HOST\nARG UV_DEFAULT_INDEX\n")
+		passed := strings.Contains(string(args), "--opt build-arg:PIP_INDEX_URL=http://c/index/ --opt build-arg:PIP_TRUSTED_HOST=c --opt build-arg:UV_DEFAULT_INDEX=http://c/index/")
+		if declared != cache || passed != cache || (!cache && strings.Contains(string(dockerfile)+string(args), "PIP_INDEX_URL")) {
+			t.Errorf("cache %v: Dockerfile %s\nargs %s", cache, dockerfile, args)
+		}
+	}
+}

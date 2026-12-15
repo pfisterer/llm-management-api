@@ -54,6 +54,12 @@ fi
 mkdir -p /tmp/dockerfile
 {
   echo "FROM $BASE_IMAGE"
+  # The cluster's PyPI cache, set by the service only while it answers (withBuildPyPICache): build arguments reach pip and uv in the RUN steps, and the image does not keep them as variables.
+  if [ -n "${PIP_INDEX_URL:-}" ]; then
+    echo 'ARG PIP_INDEX_URL'
+    echo 'ARG PIP_TRUSTED_HOST'
+    echo 'ARG UV_DEFAULT_INDEX'
+  fi
   if [ -f "$dir/apt.txt" ]; then
     echo 'USER root'
     echo 'COPY apt.txt /tmp/dhbw/apt.txt'
@@ -82,7 +88,12 @@ mkdir -p /tmp/dockerfile
 cat /tmp/dockerfile/Dockerfile
 out="type=image,name=$IMAGE,push=true"
 if [ "${PUSH_BY_DIGEST:-}" = 1 ]; then out="$out,push-by-digest=true,name-canonical=true"; fi
-buildctl-daemonless.sh build --progress=plain --frontend dockerfile.v0 --local context="$dir" --local dockerfile=/tmp/dockerfile \
+pypi=()
+if [ -n "${PIP_INDEX_URL:-}" ]; then
+  echo "PyPI-Cache: $PIP_INDEX_URL"
+  pypi=(--opt "build-arg:PIP_INDEX_URL=$PIP_INDEX_URL" --opt "build-arg:PIP_TRUSTED_HOST=${PIP_TRUSTED_HOST:-}" --opt "build-arg:UV_DEFAULT_INDEX=${UV_DEFAULT_INDEX:-}")
+fi
+buildctl-daemonless.sh build --progress=plain --frontend dockerfile.v0 --local context="$dir" --local dockerfile=/tmp/dockerfile ${pypi[@]+"${pypi[@]}"} \
   --opt "platform=linux/${BUILD_ARCH:-amd64}" --output "$out" --metadata-file /tmp/build-metadata.json \
   --export-cache "type=registry,ref=$R2D_BUILDKIT_CACHE-course,mode=max" --import-cache "type=registry,ref=$R2D_BUILDKIT_CACHE-course"
 if [ "${PUSH_BY_DIGEST:-}" = 1 ]; then

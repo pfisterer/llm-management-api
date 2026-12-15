@@ -8,7 +8,7 @@ import (
 	"time"
 )
 
-// The PyPI cache of the sessions (aiaas-deployment, tasks/pypi-cache.yaml, proxpi): batch jobs get its address as pip's and uv's index only while it answers /health, because uv does not fall back to PyPI on a connection error and pip only after seconds per package. The check runs in the background every 30 s, so submitting a job never waits for it. GPU kernels take the variables from their server (kernels.go), which the hub set by the same rule at the server's start.
+// The PyPI cache of the sessions (aiaas-deployment, tasks/pypi-cache.yaml, proxpi): batch jobs and the builds of project images get its address as pip's and uv's index only while it answers /health, because uv does not fall back to PyPI on a connection error and pip only after seconds per package. The check runs in the background every 30 s, so submitting a job never waits for it. GPU kernels take the variables from their server (kernels.go), which the hub set by the same rule at the server's start.
 
 // pypiCacheVars are the variables the hub and this service set for the cache.
 var pypiCacheVars = []string{"PIP_INDEX_URL", "PIP_TRUSTED_HOST", "UV_DEFAULT_INDEX"}
@@ -59,4 +59,13 @@ func (s *Service) pypiEnv() []any {
 		return nil
 	}
 	return []any{envVar("PIP_INDEX_URL", c.index), envVar("PIP_TRUSTED_HOST", c.host), envVar("UV_DEFAULT_INDEX", c.index)}
+}
+
+// withBuildPyPICache gives the build container of a project image's build job the cache's variables (env from pypiEnv, nil = cache off or not healthy at the build's start, then the build goes to PyPI as before). projectImageScript hands them to the Dockerfile's RUN steps as build arguments, which the image does not keep as variables; a cache that fails during the build fails it, as a session's pip would.
+func withBuildPyPICache(job map[string]any, env []any) {
+	if env == nil {
+		return
+	}
+	c := job["spec"].(map[string]any)["template"].(map[string]any)["spec"].(map[string]any)["containers"].([]any)[0].(map[string]any)
+	c["env"] = append(c["env"].([]any), env...)
 }
