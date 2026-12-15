@@ -169,6 +169,8 @@ gpu:
     url: ""
     address: ""
     ca: ""
+  # The sessions' PyPI cache without a path (aiaas-deployment tasks/pypi-cache.yaml): batch jobs get it as PIP_INDEX_URL and UV_DEFAULT_INDEX while its /health answers (checked every 30 s); GPU kernels take it from their server. Empty = none.
+  pypiCacheUrl: ""
   # Directories with many files on the fileserver (internal/cluster/manyfiles): the agent finds them every night, mode off, log (only logs what it would send) or on (tells the person whose home it is, after escalateHours the project's managers too; shared and group folders go to the managers). Only directories with at least minRead files read in the last 7 days count. Needs notify.url for on.
   manyFiles:
     mode: log

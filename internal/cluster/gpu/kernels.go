@@ -330,7 +330,7 @@ func (s *Service) kernelPod(o *KernelOwner, r KernelRequest, deadline time.Durat
 		env = append(env, envVar("TRANSPORT_ENCRYPTION", r.TransportEncryption))
 	}
 	for _, e := range list(o.container, "env") {
-		if e, ok := e.(map[string]any); ok && strings.HasPrefix(str(e, "name"), "OPENAI_") {
+		if e, ok := e.(map[string]any); ok && (strings.HasPrefix(str(e, "name"), "OPENAI_") || slices.Contains(pypiCacheVars, str(e, "name"))) {
 			env = append(env, e)
 		}
 	}

@@ -36,7 +36,7 @@ func (f *fakeKernelKube) do(_ context.Context, method, path string, body, out an
 }
 
 const testServerPod = `{"metadata":{"name":"jupyter-a-40dhbw-2ede","uid":"u1","labels":{"component":"singleuser-server","hub.jupyter.org/username":"a-40dhbw-2ede","dhbw.cloud/project":"ml","dhbw.cloud/profile":"cpu-gpukernel","dhbw.cloud/gpu-class":"general-small"},"annotations":{"hub.jupyter.org/username":"a@dhbw.de"}},
- "spec":{"containers":[{"name":"notebook","image":"reg/envs/ml:1","env":[{"name":"JUPYTERHUB_API_TOKEN","value":"secret"},{"name":"OPENAI_API_KEY","value":"k"}],
+ "spec":{"containers":[{"name":"notebook","image":"reg/envs/ml:1","env":[{"name":"JUPYTERHUB_API_TOKEN","value":"secret"},{"name":"OPENAI_API_KEY","value":"k"},{"name":"PIP_INDEX_URL","value":"http://cache/index/"}],
    "volumeMounts":[{"name":"home","mountPath":"/home/jovyan","subPath":"homes/a"},{"name":"home","mountPath":"/home/jovyan/project-shared","subPath":"project-shared","readOnly":true},{"name":"kube-api","mountPath":"/var/run/secrets"}]}],
   "volumes":[{"name":"home","persistentVolumeClaim":{"claimName":"ws-ml"}}]},
  "status":{"phase":"Running","podIP":"10.42.1.5"}}`
@@ -92,7 +92,7 @@ func TestStartKernel(t *testing.T) {
 	}
 	b, _ := json.Marshal(k.created[0])
 	pod := string(b)
-	for _, want := range []string{`"image":"reg/envs/ml:1"`, `"claimName":"ws-ml"`, `"subPath":"homes/a"`, `"mountPath":"/home/jovyan/project-shared","name":"home","readOnly":true`, `"OPENAI_API_KEY"`, `"workingDir":"/home/jovyan/kurs"`, `"kueue.x-k8s.io/queue-name":"gpu-general-small"`, `"nvidia.com/gpu":"1"`, `"dhbw.cloud/kernel-owner":"jupyter-a-40dhbw-2ede"`, `"uid":"u1"`, `"automountServiceAccountToken":false`, `"activeDeadlineSeconds":14400`,
+	for _, want := range []string{`"image":"reg/envs/ml:1"`, `"claimName":"ws-ml"`, `"subPath":"homes/a"`, `"mountPath":"/home/jovyan/project-shared","name":"home","readOnly":true`, `"OPENAI_API_KEY"`, `{"name":"PIP_INDEX_URL","value":"http://cache/index/"}`, `"workingDir":"/home/jovyan/kurs"`, `"kueue.x-k8s.io/queue-name":"gpu-general-small"`, `"nvidia.com/gpu":"1"`, `"dhbw.cloud/kernel-owner":"jupyter-a-40dhbw-2ede"`, `"uid":"u1"`, `"automountServiceAccountToken":false`, `"activeDeadlineSeconds":14400`,
 		`"emptyDir":{"medium":"Memory","sizeLimit":"1192Mi"},"name":"dshm"`, `"mountPath":"/dev/shm","name":"dshm"`} {
 		if !strings.Contains(pod, want) {
 			t.Errorf("kernel pod lacks %s: %s", want, pod)
@@ -103,8 +103,8 @@ func TestStartKernel(t *testing.T) {
 			t.Errorf("kernel pod has %s", unwanted)
 		}
 	}
-	// The environment is the launcher's parameters, the project's LLM key, the local storage's limit (DHBW_SCRATCH_GB) and Jupyter's runtime directory off the home (JUPYTER_RUNTIME_DIR, fileserver.go), nothing else of the server (todo kernel_rest): checked by name, so a new variable has to be added here on purpose.
-	launcher := map[string]bool{"RESPONSE_ADDRESS": true, "PUBLIC_KEY": true, "PORT_RANGE": true, "TRANSPORT_ENCRYPTION": true, "DHBW_SCRATCH_GB": true, "JUPYTER_RUNTIME_DIR": true}
+	// The environment is the launcher's parameters, the project's LLM key, the local storage's limit (DHBW_SCRATCH_GB), Jupyter's runtime directory off the home (JUPYTER_RUNTIME_DIR, fileserver.go) and the server's PyPI cache variables (pypi_cache.go), nothing else of the server (todo kernel_rest): checked by name, so a new variable has to be added here on purpose.
+	launcher := map[string]bool{"RESPONSE_ADDRESS": true, "PUBLIC_KEY": true, "PORT_RANGE": true, "TRANSPORT_ENCRYPTION": true, "DHBW_SCRATCH_GB": true, "JUPYTER_RUNTIME_DIR": true, "PIP_INDEX_URL": true, "PIP_TRUSTED_HOST": true, "UV_DEFAULT_INDEX": true}
 	c := k.created[0]["spec"].(map[string]any)["containers"].([]any)[0].(map[string]any)
 	if _, ok := c["envFrom"]; ok {
 		t.Errorf("kernel container has envFrom: %v", c["envFrom"])

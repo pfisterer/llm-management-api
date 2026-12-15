@@ -78,6 +78,8 @@ type Config struct {
 	// Listener for JupyterHub's access questions (GPU part), and its token.
 	GPUHubBind  string
 	GPUHubToken string
+	// PyPICacheURL is the sessions' PyPI cache without a path (aiaas-deployment tasks/pypi-cache.yaml); batch jobs get it as their index while it is healthy. Empty = none.
+	PyPICacheURL string
 	// GroupDirsRemove: the folders of removed workspace groups are deleted by the job workspace-group-dirs (WORKSPACE_GROUP_DIRS_REMOVE, default off: the job only logs what it would remove).
 	GroupDirsRemove bool
 	// Fileserver (docs/plan-fileserver-smb.md in aiaas-deployment): the agent's URL (https://<address>:8443), its bearer token and its self-signed certificate (PEM), and the address the nodes mount from; empty URL = no fileserver, every project on JuiceFS. Needs WorkspaceCredentialsKey (seals the sessions' passwords).
@@ -263,6 +265,7 @@ func LoadConfig() (Config, error) {
 		}
 	}
 	cfg.GPUHubToken = envconf.String("GPU_HUB_TOKEN", "")
+	cfg.PyPICacheURL = strings.TrimRight(envconf.String("PYPI_CACHE_URL", ""), "/")
 	cfg.GroupDirsRemove = envconf.Bool("WORKSPACE_GROUP_DIRS_REMOVE", false)
 	cfg.FileserverURL = envconf.String("FILESERVER_URL", "")
 	cfg.FileserverToken = envconf.String("FILESERVER_TOKEN", "")

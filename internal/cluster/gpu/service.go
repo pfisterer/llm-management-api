@@ -13,6 +13,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/pfisterer/cloud-self-service-golib/msg"
@@ -97,6 +98,8 @@ type Service struct {
 	bases []baseImage
 	// clock is the time for the builds of several architectures (multi_arch.go); nil = time.Now.
 	clock func() time.Time
+	// pypi is the sessions' PyPI cache for batch jobs (pypi_cache.go, SetPyPICache); nil = none.
+	pypi atomic.Pointer[pypiCache]
 	// prepulled is how many images the prepull DaemonSet of an architecture holds since its last update (EnsurePrepull), for the metrics.
 	prepulled sync.Map
 	// gapBusy is when each node last ran a GPU pod other than a gap filler (gapfill.go: the delay before a gap filler comes back).

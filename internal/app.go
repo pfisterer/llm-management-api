@@ -694,6 +694,8 @@ func run(cfg Config, log *zap.SugaredLogger) error {
 				gpuSvc.SweepFilesPods(ctx)
 			})
 		}
+		// The sessions' PyPI cache for batch jobs (pypi_cache.go): its health in the background.
+		gpuSvc.SetPyPICache(ctx, cfg.PyPICacheURL)
 		// The fileserver (fileserver.go): every minute the sessions whose owner is gone end and the agent gets the whole state.
 		if gpuSvc.Fileserver() {
 			fl := &fileserverLoop{gpu: gpuSvc, ws: wsSvc, access: accessSvc, usage: st.usage, bookTo: bookTo, remove: cfg.GroupDirsRemove, log: log}

@@ -812,6 +812,10 @@ func (s *Service) jobObject(r JobRecord, sp JobSpec) map[string]any {
 		"resources":       map[string]any{"requests": requests, "limits": limits},
 		"volumeMounts":    append(mounts, shmMount),
 	}}
+	if env := s.pypiEnv(); env != nil {
+		c := spec["containers"].([]any)[0].(map[string]any)
+		c["env"] = append(c["env"].([]any), env...)
+	}
 	if sp.LLMKey != "" {
 		// The key from its Secret, so that it is in neither the Job nor the pod spec; the address as it is, like OPENAI_BASE_URL in a workspace.
 		c := spec["containers"].([]any)[0].(map[string]any)

@@ -217,6 +217,9 @@ spec:
               valueFrom: {secretKeyRef: {name: {{ $secret }}, key: notify-token}}
             {{- end }}
             {{- end }}
+            {{- with .Values.gpu.pypiCacheUrl }}
+            - {name: PYPI_CACHE_URL, value: {{ . | quote }}}
+            {{- end }}
             - {name: MANY_FILES_NOTIFY, value: {{ .Values.gpu.manyFiles.mode | default "log" | quote }}}
             - {name: MANY_FILES_MIN_READ, value: {{ .Values.gpu.manyFiles.minRead | default 100 | quote }}}
             - {name: MANY_FILES_ESCALATE_HOURS, value: {{ .Values.gpu.manyFiles.escalateHours | default 336 | quote }}}
