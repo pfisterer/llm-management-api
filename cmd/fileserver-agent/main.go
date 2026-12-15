@@ -47,6 +47,10 @@ func main() {
 	root := flag.String("root", "/srv/data", "data volume")
 	forceUser := flag.String("force-user", "ubuntu", "owner of all files on the server (uid 1000)")
 	metrics := flag.String("metrics-file", "/var/lib/prometheus/node-exporter/fileserver.prom", "node-exporter textfile, empty for none")
+	scanMin := flag.Int("scan-min-files", 5000, "nightly scan: a directory with this many files is reported (0 = no scan)")
+	scanReadDays := flag.Int("scan-read-days", 7, "nightly scan: a file counts as read when it was read after its creation within this many days")
+	scanHour := flag.Int("scan-hour", 2, "nightly scan: local hour it runs at")
+	scanFile := flag.String("scan-file", "/var/lib/fileserver-agent/scan.json", "nightly scan: where the last result is kept")
 	flag.Parse()
 
 	zl, _ := zap.NewProduction()
@@ -67,6 +71,7 @@ func main() {
 		FirstProjID: 1000,
 		Grace:       2 * time.Minute,
 		MetricsFile: *metrics,
+		Scan:        agent.ScanConfig{MinFiles: *scanMin, ReadWindow: time.Duration(*scanReadDays) * 24 * time.Hour, File: *scanFile, Hour: *scanHour},
 	}, execRunner{})
 	if err != nil {
 		log.Fatalw("agent", "error", err)
@@ -81,6 +86,7 @@ func main() {
 		defer cancel()
 		_ = srv.Shutdown(sctx)
 	}()
+	go a.RunScanner(ctx, log.Infow)
 	log.Infow("fileserver agent listening", "addr", *listen, "root", *root)
 	if err := srv.ListenAndServeTLS(*cert, *key); err != nil && !errors.Is(err, http.ErrServerClosed) {
 		log.Fatalw("listener", "error", err)

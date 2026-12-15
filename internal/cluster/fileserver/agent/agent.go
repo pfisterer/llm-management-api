@@ -29,6 +29,7 @@ type Config struct {
 	FirstProjID int           // ids from here up
 	Grace       time.Duration // a session created or deleted this recently is left alone by a push (the push may be older than the call)
 	MetricsFile string        // node-exporter textfile, empty = none
+	Scan        ScanConfig    // nightly scan for directories with many files (scan.go)
 }
 
 // Agent applies states and sessions. All operations are serialised.
@@ -42,6 +43,10 @@ type Agent struct {
 	created map[string]time.Time // session user → when POSTed
 	deleted map[string]time.Time // session user → when DELETEd
 	last    lastPush
+
+	scanning sync.Mutex // held while a scan runs
+	scanMu   sync.Mutex // guards scan
+	scan     *scanResult
 }
 
 type lastPush struct {
@@ -73,6 +78,7 @@ func New(cfg Config, run Runner) (*Agent, error) {
 		}
 		a.projIDs[f[1]] = id
 	}
+	a.loadScan()
 	return a, nil
 }
 
@@ -232,6 +238,10 @@ func (a *Agent) ApplyState(ctx context.Context, s fileserver.State) (fileserver.
 		}
 	} else {
 		reply.Errors = append(reply.Errors, err.Error())
+	}
+	if sc := a.lastScan(); sc != nil {
+		at := sc.At
+		reply.ScannedAt, reply.Findings = &at, sc.Findings
 	}
 	a.last = lastPush{at: now, ok: len(reply.Errors) == 0, sessions: len(s.Sessions), dirs: len(limits), usage: reply.Usage, limits: limits, projects: len(s.Projects), over: over}
 	a.writeMetrics()
@@ -790,6 +800,39 @@ func (a *Agent) writeMetrics() {
 	fmt.Fprintf(&b, "# HELP fileserver_quota_bytes Sum of all directory limits (what the quotas promise).\n# TYPE fileserver_quota_bytes gauge\nfileserver_quota_bytes %d\n", limit)
 	fmt.Fprintf(&b, "# HELP fileserver_projects Projects in the last push.\n# TYPE fileserver_projects gauge\nfileserver_projects %d\n", a.last.projects)
 	fmt.Fprintf(&b, "# HELP fileserver_projects_full Projects whose files reach their limit (group quota): writes there fail.\n# TYPE fileserver_projects_full gauge\nfileserver_projects_full %d\n", a.last.over)
+	if sc := a.lastScan(); sc != nil {
+		fmt.Fprintf(&b, "# HELP fileserver_scan_timestamp_seconds End of the last scan for directories with many files.\n# TYPE fileserver_scan_timestamp_seconds gauge\nfileserver_scan_timestamp_seconds %d\n", sc.At.Unix())
+		fmt.Fprintf(&b, "# HELP fileserver_scan_duration_seconds How long the last scan took.\n# TYPE fileserver_scan_duration_seconds gauge\nfileserver_scan_duration_seconds %.0f\n", sc.Duration.Seconds())
+		type kv struct{ dirs, files, read int }
+		byKind := map[string]*kv{}
+		for _, f := range sc.Findings {
+			k := byKind[f.Kind]
+			if k == nil {
+				k = &kv{}
+				byKind[f.Kind] = k
+			}
+			k.dirs++
+			k.files += f.Files
+			k.read += f.Read
+		}
+		kinds := make([]string, 0, len(byKind))
+		for k := range byKind {
+			kinds = append(kinds, k)
+		}
+		sort.Strings(kinds)
+		b.WriteString("# HELP fileserver_many_files_dirs Directories with many files found by the last scan, by kind.\n# TYPE fileserver_many_files_dirs gauge\n")
+		for _, k := range kinds {
+			fmt.Fprintf(&b, "fileserver_many_files_dirs{kind=%q} %d\n", k, byKind[k].dirs)
+		}
+		b.WriteString("# HELP fileserver_many_files_files Files in those directories, by kind.\n# TYPE fileserver_many_files_files gauge\n")
+		for _, k := range kinds {
+			fmt.Fprintf(&b, "fileserver_many_files_files{kind=%q} %d\n", k, byKind[k].files)
+		}
+		b.WriteString("# HELP fileserver_many_files_read Files of those directories read within the scan's read window, by kind.\n# TYPE fileserver_many_files_read gauge\n")
+		for _, k := range kinds {
+			fmt.Fprintf(&b, "fileserver_many_files_read{kind=%q} %d\n", k, byKind[k].read)
+		}
+	}
 	tmp := a.cfg.MetricsFile + ".tmp"
 	if os.WriteFile(tmp, []byte(b.String()), 0o644) == nil {
 		_ = os.Rename(tmp, a.cfg.MetricsFile)

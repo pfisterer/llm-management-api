@@ -16,6 +16,7 @@ import (
 	"encoding/hex"
 	"fmt"
 	"regexp"
+	"time"
 )
 
 // State is everything the agent keeps: the projects' directories with their limits and the sessions that are allowed in. Pushed whole (PUT /v1/state) every minute; the agent creates what is missing and removes sessions and shares that are not in it. Data is never removed by a push, only by Remove.
@@ -50,11 +51,37 @@ type Area struct {
 	ReadOnly bool   `json:"read_only,omitempty"`
 }
 
-// StateReply is the agent's answer to a push: the used bytes of every directory with an XFS project, and what failed (the rest was applied).
+// StateReply is the agent's answer to a push: the used bytes of every directory with an XFS project, and what failed (the rest was applied). Findings are the result of the agent's last nightly scan for directories with many files (ScannedAt is when it ended; nil before the first scan), sent with every push so a restarted service has them at once.
 type StateReply struct {
-	Usage  map[string]int64 `json:"usage"`
-	Errors []string         `json:"errors,omitempty"`
+	Usage     map[string]int64 `json:"usage"`
+	Errors    []string         `json:"errors,omitempty"`
+	Findings  []Finding        `json:"findings,omitempty"`
+	ScannedAt *time.Time       `json:"scanned_at,omitempty"`
 }
+
+// Finding is a directory with many files below one of the project directories (docs/plan-fileserver-smb.md, "Viele kleine Dateien"): over SMB every file costs a round trip, so environments and datasets of many small files are slow, above all on nodes far from the fileserver. Files and Read count the files of its subtree that no deeper finding holds; Read are those read after they were created and within the scan's read window (atime after birth, so copying or creating a file does not count as reading it). Read decides whether anybody suffers from it: files that only lie there cost nothing.
+type Finding struct {
+	Dir      string     `json:"dir"`  // the project directory it lies in, e.g. ws-<slug>/homes/<person>
+	Path     string     `json:"path"` // relative to Dir, never empty
+	Kind     string     `json:"kind"` // what it is, Kind* (by its marker files), KindFiles when nothing matched
+	Files    int        `json:"files"`
+	Read     int        `json:"read"`
+	LastRead *time.Time `json:"last_read,omitempty"`
+}
+
+// Kinds of a Finding: what its marker files say it is. The texts of the notification differ by kind; whether one is sent does not.
+const (
+	KindPython = "python" // venv (pyvenv.cfg), site-packages, ~/.local/lib
+	KindConda  = "conda"  // conda environment (conda-meta)
+	KindNode   = "node"   // node_modules
+	KindJava   = "java"   // ~/.m2, ~/.gradle
+	KindRust   = "rust"   // ~/.cargo, target/ next to a Cargo.toml
+	KindJulia  = "julia"  // ~/.julia
+	KindR      = "r"      // ~/R (R_LIBS_USER)
+	KindCache  = "cache"  // .cache
+	KindGit    = "git"    // .git with many loose objects
+	KindFiles  = "files"  // anything else: a dataset or other collection of many small files
+)
 
 // RemoveRequest deletes a directory and everything in it: a whole project (ws-<slug>) or one of its directories.
 type RemoveRequest struct {

@@ -27,6 +27,7 @@ type fakeSystem struct {
 	gUsedKiB  map[string]int64  // group quota usage
 	chgrps    []string          // chgrp -R <group> <dir>
 	conns     map[string]string // pid → user
+	inodes    map[int]int64     // used inodes per project id; nil = the report fails
 	killed    []string
 	mutations []string
 }
@@ -174,6 +175,15 @@ func (f *fakeSystem) Run(_ context.Context, stdin string, name string, args ...s
 				if fileserver.ProjectGroupRe.MatchString(g) {
 					fmt.Fprintf(&b, "%s  %d  0  %d  00 [--------]\n", g, f.gUsedKiB[g], int64(f.gHardGiB[g])*1024*1024)
 				}
+			}
+			return b.String(), nil
+		case c == "report -p -i -n -N":
+			if f.inodes == nil {
+				return "", fmt.Errorf("no inode report")
+			}
+			var b strings.Builder
+			for id, n := range f.inodes {
+				fmt.Fprintf(&b, "#%d  %d  0  0  00 [--------]\n", id, n)
 			}
 			return b.String(), nil
 		case c == "report -p -b -n -N":
