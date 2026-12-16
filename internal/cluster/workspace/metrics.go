@@ -212,15 +212,15 @@ func (s *Service) writeBudgets(ctx context.Context, w *promtext.Writer, active [
 	return nil
 }
 
-// writeStorage writes the volumes of the projects with storage (until the tree deletes them) and the last storage reports of the hourly job.
+// writeStorage writes the storage of the projects with storage (until the tree deletes them) and when the fileserver's usage was last booked.
 func (s *Service) writeStorage(w *promtext.Writer, list []Project) {
-	w.Header("aiaas_workspace_project_storage_limit_bytes", "gauge", "Size of the project's volume (ws-<slug>, storage from the budget tree); only projects with storage.")
+	w.Header("aiaas_workspace_project_storage_limit_bytes", "gauge", "Size of the project's workspace storage (its directory ws-<slug> on the fileserver, storage from the budget tree); only projects with storage.")
 	for _, p := range list {
 		if p.StorageGB > 0 {
 			w.Sample("aiaas_workspace_project_storage_limit_bytes", float64(p.StorageGB)*(1<<30), "project", p.Slug)
 		}
 	}
-	w.Header("aiaas_workspace_project_storage_used_bytes", "gauge", "Space used on the project's volume at the last hourly report (juicefs quota); missing until a report named the volume.")
+	w.Header("aiaas_workspace_project_storage_used_bytes", "gauge", "Space used in the project's directory on the fileserver at the last booking of its usage; missing until a report named the directory.")
 	for _, p := range list {
 		if used, ok := s.storageUsed(p.Slug); ok && p.StorageGB > 0 {
 			w.Sample("aiaas_workspace_project_storage_used_bytes", used*(1<<30), "project", p.Slug)
@@ -228,21 +228,9 @@ func (s *Service) writeStorage(w *promtext.Writer, list []Project) {
 	}
 	s.storage.mu.Lock()
 	defer s.storage.mu.Unlock()
-	w.Header("aiaas_workspace_storage_report_timestamp_seconds", "gauge", "Unix time of the last report of the hourly storage job: dirs (juicefs quota list) and valkey (INFO memory of the JuiceFS metadata engine); missing before the first.")
-	if !s.storage.dirsAt.IsZero() {
-		w.Sample("aiaas_workspace_storage_report_timestamp_seconds", float64(s.storage.dirsAt.Unix()), "report", "dirs")
-	}
-	if !s.storage.valkeyAt.IsZero() {
-		w.Sample("aiaas_workspace_storage_report_timestamp_seconds", float64(s.storage.valkeyAt.Unix()), "report", "valkey")
-	}
-	w.Header("aiaas_workspace_metadata_memory_bytes", "gauge", "Memory of the Valkey holding the JuiceFS metadata at the last report: used, peak, rss, max (maxmemory, 0 = none) and system (the node's RAM).")
-	if v := s.storage.valkey; v != nil {
-		for _, kv := range []struct {
-			kind string
-			v    int64
-		}{{"used", v.UsedBytes}, {"peak", v.PeakBytes}, {"rss", v.RSSBytes}, {"max", v.MaxBytes}, {"system", v.SystemBytes}} {
-			w.Sample("aiaas_workspace_metadata_memory_bytes", float64(kv.v), "kind", kv.kind)
-		}
+	w.Header("aiaas_workspace_storage_report_timestamp_seconds", "gauge", "Unix time the fileserver's usage was last booked (report fileserver, every 15 minutes); missing before the first.")
+	if !s.storage.fsAt.IsZero() {
+		w.Sample("aiaas_workspace_storage_report_timestamp_seconds", float64(s.storage.fsAt.Unix()), "report", "fileserver")
 	}
 }
 

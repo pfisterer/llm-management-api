@@ -37,6 +37,7 @@ func jobTestService(t *testing.T) (*Service, *fakeFleetKube) {
 	s.k8s = k
 	s.cfg.Jobs.InitImage = "reg/platform/base-python:v2.7.2@sha256:abc"
 	s.SetJobStore(NewMemoryJobStore())
+	withTestFileserver(t, s)
 	if err := s.SeedFleet(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -118,7 +119,7 @@ func TestSubmitAndSyncJob(t *testing.T) {
 	obj := dump(k.objects["/apis/batch/v1/namespaces/jupyterhub/jobs/"+j.ID])
 	for _, want := range []string{
 		`"kueue.x-k8s.io/queue-name":"job-t-a--general-small"`, `"kueue.x-k8s.io/priority-class":"batch"`, `"suspend":true`, `"activeDeadlineSeconds":7200`, `"ttlSecondsAfterFinished":3600`,
-		`"subPath":"homes/dennis-pfisterer-dhbw-de---c771a8ee"`, `{"mountPath":"/home/jovyan/dhbw/project","name":"home","readOnly":true,"subPath":"project-shared"}`, `{"mountPath":"/home/jovyan/dhbw/groups/g1","name":"home","subPath":"groups/0000aaaa"}`, `"dhbw/groups/g1","groups/0000aaaa"]`, `"claimName":"ws-t-a"`,
+		`{"mountPath":"/home/jovyan","name":"fs-0"}`, `{"mountPath":"/home/jovyan/dhbw/project","name":"fs-1","readOnly":true}`, `{"mountPath":"/home/jovyan/dhbw/groups/g1","name":"fs-2"}`, `"dhbw-dirs","h","dhbw/project","h","dhbw/groups/g1","h"]`, `"claimName":"fs-sess-`,
 		`"nvidia.com/gpu":"1"`, `"ephemeral-storage":"5Gi"`, `"kubernetes.io/arch":"amd64"`, `"component":"job"`, `"dhbw.cloud/profile":"job"`, `"hub.jupyter.org/username":"dennis.pfisterer@dhbw.de"`,
 		`"name":"DHBW_JOB_WORKDIR","value":"projects/kurs"`, `"image":"reg/platform/base-python:v2.7.2@sha256:abc"`, `"terminationGracePeriodSeconds":120`,
 		`"emptyDir":{"medium":"Memory","sizeLimit":"5616Mi"},"name":"dshm"`, `"mountPath":"/dev/shm","name":"dshm"`,
@@ -188,28 +189,6 @@ func TestShortJobHours(t *testing.T) {
 	// Its end saved, the service lets go of the Job at once (releaseJob), not after JobTTL.
 	if k.objects["/apis/batch/v1/namespaces/jupyterhub/jobs/"+j.ID] != nil {
 		t.Error("ended job still in the cluster")
-	}
-}
-
-// A job before any workspace of its project makes the project's volume as the hub would; a smaller one is grown, never shrunk.
-func TestJobProjectVolume(t *testing.T) {
-	ctx := context.Background()
-	s, k := jobTestService(t)
-	if err := s.ensureProjectVolume(ctx, "t-neu", 7); err != nil {
-		t.Fatal(err)
-	}
-	pvc := dump(k.objects["/api/v1/namespaces/jupyterhub/persistentvolumeclaims/ws-t-neu"])
-	for _, want := range []string{`"storage":"7Gi"`, `"storageClassName":"juicefs-projects"`, `"ReadWriteMany"`, `"dhbw.cloud/project":"t-neu"`, `"dhbw.cloud/workspace-storage":"true"`} {
-		if !strings.Contains(pvc, want) {
-			t.Errorf("volume lacks %s: %s", want, pvc)
-		}
-	}
-	if err := s.ensureProjectVolume(ctx, "t-neu", 9); err != nil || k.patched["/api/v1/namespaces/jupyterhub/persistentvolumeclaims/ws-t-neu"] == nil {
-		t.Errorf("grow: %v %v", err, k.patched)
-	}
-	delete(k.patched, "/api/v1/namespaces/jupyterhub/persistentvolumeclaims/ws-t-neu")
-	if err := s.ensureProjectVolume(ctx, "t-neu", 3); err != nil || k.patched["/api/v1/namespaces/jupyterhub/persistentvolumeclaims/ws-t-neu"] != nil {
-		t.Errorf("shrunk: %v %v", err, k.patched)
 	}
 }
 

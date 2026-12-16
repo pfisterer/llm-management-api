@@ -97,10 +97,7 @@ func TestMetrics(t *testing.T) {
 		}
 	}
 	s.unpullable.Store("ghcr.io/o/i:1", true)
-	if err := s.SetStorageDirs(ctx, []StorageDir{{Dir: "ws-kurs", UsedGiB: 2.5, QuotaGiB: 10}, {Dir: "ws-weg", UsedGiB: 1}}); err != nil {
-		t.Fatal(err)
-	}
-	if err := s.SetValkeyMemory(ctx, ValkeyMemory{UsedBytes: 1000, MaxBytes: 0}); err != nil {
+	if _, _, err := s.SetFileserverUsage(ctx, map[string]int64{"ws-kurs/homes/a": 5 << 29, "ws-weg/homes/b": 1 << 30}, false); err != nil {
 		t.Fatal(err)
 	}
 
@@ -127,12 +124,11 @@ func TestMetrics(t *testing.T) {
 		`aiaas_workspace_project_storage_limit_bytes{project="kurs"} 10737418240` + "\n",
 		`aiaas_workspace_project_storage_used_bytes{project="kurs"} 2684354560` + "\n",
 		`aiaas_workspace_project_storage_limit_bytes{project="alt"} 5368709120` + "\n",
-		`aiaas_workspace_metadata_memory_bytes{kind="used"} 1000` + "\n",
 		`aiaas_base_projects{base="pytorch-2.10",family="pytorch",status="deprecated"} 1` + "\n",
 		`aiaas_base_projects{base="pytorch-2.11",family="pytorch",status="default"} 0` + "\n",
 		`aiaas_base_projects{base="python-3.13",family="python",status="current"} 0` + "\n",
 		`aiaas_base_end_of_life_timestamp_seconds{base="pytorch-2.10"} 1806451200` + "\n",
-		`aiaas_workspace_storage_report_timestamp_seconds{report="dirs"} `,
+		`aiaas_workspace_storage_report_timestamp_seconds{report="fileserver"} `,
 	} {
 		if !strings.Contains(out, want) {
 			t.Errorf("missing %q in\n%s", want, out)

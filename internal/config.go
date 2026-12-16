@@ -80,9 +80,9 @@ type Config struct {
 	GPUHubToken string
 	// PyPICacheURL is the sessions' PyPI cache without a path (aiaas-deployment tasks/pypi-cache.yaml); batch jobs get it as their index while it is healthy. Empty = none.
 	PyPICacheURL string
-	// GroupDirsRemove: the folders of removed workspace groups are deleted by the job workspace-group-dirs (WORKSPACE_GROUP_DIRS_REMOVE, default off: the job only logs what it would remove).
+	// GroupDirsRemove: the folders of removed workspace groups are removed from the fileserver (fileserver.go, WORKSPACE_GROUP_DIRS_REMOVE, default off: the loop only logs what it would remove).
 	GroupDirsRemove bool
-	// Fileserver (docs/plan-fileserver-smb.md in aiaas-deployment): the agent's URL (https://<address>:8443), its bearer token and its self-signed certificate (PEM), and the address the nodes mount from; empty URL = no fileserver, every project on JuiceFS. Needs WorkspaceCredentialsKey (seals the sessions' passwords).
+	// Fileserver (docs/plan-fileserver-smb.md in aiaas-deployment): the agent's URL (https://<address>:8443), its bearer token and its self-signed certificate (PEM), and the address the nodes mount from; empty URL = no fileserver and so no workspace storage (no batch jobs, no files pods, servers start with an empty home). Needs WorkspaceCredentialsKey (seals the sessions' passwords).
 	FileserverURL     string
 	FileserverToken   string
 	FileserverCA      string
@@ -231,7 +231,7 @@ func LoadConfig() (Config, error) {
 		WorkspaceNamespace: envconf.String("GPU_WORKSPACE_NAMESPACE", gpu.DefaultWorkspaceNamespace),
 		EgressGuard:        envconf.String("GPU_EGRESS_GUARD", ""),
 		Kernels:            gpu.KernelConfig{Queue: envconf.String("GPU_KERNEL_QUEUE", ""), NoGPU: envconf.Bool("GPU_KERNEL_NO_GPU", false)},
-		Jobs:               gpu.JobConfig{InitImage: envconf.String("GPU_JOB_INIT_IMAGE", ""), StorageClass: envconf.String("GPU_JOB_STORAGE_CLASS", ""), StorageAccess: envconf.String("GPU_JOB_STORAGE_ACCESS", ""), GraceSeconds: envconf.Int("GPU_JOB_GRACE_SECONDS", 0)},
+		Jobs:               gpu.JobConfig{InitImage: envconf.String("GPU_JOB_INIT_IMAGE", ""), GraceSeconds: envconf.Int("GPU_JOB_GRACE_SECONDS", 0)},
 	}
 	// GPU administration: {"enabled": true, "reserveCPU": 1, "reserveMemoryGi": 2, "inference": {…}}.
 	if raw := envconf.String("GPU_FLEET", ""); raw != "" {

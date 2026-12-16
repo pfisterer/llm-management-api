@@ -8,17 +8,6 @@ import (
 	"time"
 )
 
-// Only exact group folders below a project's volume reach the plan, whatever the job sends.
-func TestParseGroupDirs(t *testing.T) {
-	got := ParseGroupDirs("ws-kurs/groups/0000aaaa 1048576\n/ws-kurs/groups/0000bbbb/\nws-kurs/groups/0000cccc x\n" +
-		"ws-kurs 5\nws-kurs/project-shared 1\nws-kurs/homes/a-b 1\nws-kurs/groups 1\nws-kurs/groups/0000AAAA 1\nws-kurs/groups/../homes 1\n" +
-		"ws-kurs/groups/0000aaaa/sub 1\nws-kurs/groups/0000aaa 1\nhome-x/groups/0000aaaa 1\nws-Kurs/groups/0000aaaa 1\nws-/groups/0000aaaa 1\n\n")
-	want := []GroupDir{{Path: "ws-kurs/groups/0000aaaa", UsedGiB: 1}, {Path: "ws-kurs/groups/0000bbbb"}, {Path: "ws-kurs/groups/0000cccc"}}
-	if !slices.Equal(got, want) {
-		t.Fatalf("parsed %+v, want %+v", got, want)
-	}
-}
-
 // The plan removes the folders of groups a project no longer has, and nothing else: archived groups keep theirs, an unknown or ended project or one without storage is left alone; switched off it only says what would go.
 func TestGroupDirPlan(t *testing.T) {
 	now := time.Date(2026, 11, 17, 12, 0, 0, 0, time.UTC)
@@ -57,13 +46,13 @@ type failingStore struct{ *MemoryStore }
 
 func (failingStore) List(context.Context) ([]Project, error) { return nil, errors.New("database down") }
 
-// Through the service: the sizes are kept for the managers (and come back after a restart of the same store), and when the projects cannot be read there is no plan at all.
-func TestGroupDirPlanFor(t *testing.T) {
+// Through the fileserver's usage: the sizes are kept for the managers, and when the projects cannot be read there is no plan at all.
+func TestGroupDirSizes(t *testing.T) {
 	ctx := context.Background()
 	s := service()
 	mgr := []Member{{Token: "user:m@dhbw.de", Role: RoleManager}, {Token: "user:a@dhbw.de"}}
 	_, _ = s.create(ctx, Project{Slug: "kurs", Members: mgr, StorageGB: 10, Groups: []Group{{ID: "0000aaaa", Name: "g1", Members: []string{"user:a@dhbw.de"}}}}, "admin")
-	plan, err := s.GroupDirPlanFor(ctx, ParseGroupDirs("ws-kurs/groups/0000aaaa 2097152\nws-kurs/groups/0000ffff 10\n"), true)
+	_, plan, err := s.SetFileserverUsage(ctx, map[string]int64{"ws-kurs/groups/0000aaaa": 2 << 30, "ws-kurs/groups/0000ffff": 10 << 10}, true)
 	if err != nil || !slices.Equal(plan, []string{"remove ws-kurs/groups/0000ffff"}) {
 		t.Fatalf("plan %v %v", plan, err)
 	}
@@ -90,7 +79,7 @@ func TestGroupDirPlanFor(t *testing.T) {
 		t.Fatalf("stored a size: %+v %v", out.Groups, err)
 	}
 	broken := NewService(failingStore{NewMemoryStore()}, Config{}, nil)
-	if plan, err := broken.GroupDirPlanFor(ctx, []GroupDir{{Path: "ws-kurs/groups/0000ffff"}}, true); err == nil || plan != nil {
+	if _, plan, err := broken.SetFileserverUsage(ctx, map[string]int64{"ws-kurs/groups/0000ffff": 1}, true); err == nil || plan != nil {
 		t.Fatalf("plan without projects: %v %v", plan, err)
 	}
 }

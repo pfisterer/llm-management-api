@@ -203,7 +203,7 @@ func (s *Service) UpsertTreeProject(ctx context.Context, node string, tp TreePro
 	if exists {
 		err = s.store.Update(ctx, &p)
 	} else {
-		p.StorageBackend = s.cfg.StorageBackendDefault
+		p.StorageBackend = BackendSMB
 		err = s.store.Create(ctx, &p)
 	}
 	if err != nil {

@@ -103,12 +103,19 @@ func fsTestService(t *testing.T) (*Service, *fakeFSKube, *fakeFSAgent, *MemoryFS
 	s, _, _, _ := testService()
 	k := newFakeFSKube()
 	s.k8s = k
+	a, st := withTestFileserver(t, s)
+	return s, k, a, st
+}
+
+// withTestFileserver turns the sessions on with a fake agent, on the service's own Kubernetes client: every project's files are on the fileserver.
+func withTestFileserver(t *testing.T, s *Service) (*fakeFSAgent, *MemoryFSSessionStore) {
+	t.Helper()
 	a := &fakeFSAgent{sessions: map[string]fileserver.Session{}}
 	st := NewMemoryFSSessionStore()
 	if err := s.SetFileserver(FileserverConfig{Address: "10.0.0.9", Key: make([]byte, 32)}, a, st); err != nil {
 		t.Fatal(err)
 	}
-	return s, k, a, st
+	return a, st
 }
 
 func TestFSSessionLifecycle(t *testing.T) {

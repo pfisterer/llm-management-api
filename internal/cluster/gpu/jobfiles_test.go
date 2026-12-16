@@ -84,9 +84,9 @@ func (f *fakeFilesKube) do(_ context.Context, method, path string, body, out any
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	switch {
-	case method == "POST":
+	case method == "POST" && strings.HasSuffix(path, "/pods"):
 		f.created = append(f.created, body.(map[string]any))
-	case method == "DELETE":
+	case method == "DELETE" && strings.Contains(path, "/pods/"):
 		f.deleted = append(f.deleted, path)
 	case method == "GET" && strings.Contains(path, "/pods/"+filesApp+"-"):
 		return json.Unmarshal([]byte(`{"status":{"phase":"Running","podIP":"127.0.0.1"}}`), out)
@@ -153,6 +153,7 @@ func TestJobFiles(t *testing.T) {
 	s, _, _, _ := testService()
 	k := &fakeFilesKube{}
 	s.k8s = k
+	withTestFileserver(t, s)
 	s.cfg.Jobs.InitImage = "reg/platform/base-python@sha256:abc"
 	// The pod's token is random: the test server takes the one the pod object carries, so it is started on the first creation.
 	var addr string
@@ -213,7 +214,7 @@ func TestJobFiles(t *testing.T) {
 	}
 	b, _ := json.Marshal(k.created[0])
 	pod := string(b)
-	for _, want := range []string{`"claimName":"ws-t-kurs"`, `"mountPath":"/data","name":"home","readOnly":true,"subPath":"homes/` + HubUserSlug(j.Person) + `"`, `"automountServiceAccountToken":false`, `"allowPrivilegeEscalation":false`, `"runAsUser":1000`, `"readOnlyRootFilesystem":true`, `"app":"dhbw-files"`, `"activeDeadlineSeconds":3600`} {
+	for _, want := range []string{`"claimName":"fs-sess-`, `{"mountPath":"/data","name":"fs-0","readOnly":true}`, `"automountServiceAccountToken":false`, `"allowPrivilegeEscalation":false`, `"runAsUser":1000`, `"readOnlyRootFilesystem":true`, `"app":"dhbw-files"`, `"activeDeadlineSeconds":3600`} {
 		if !strings.Contains(pod, want) {
 			t.Errorf("files pod lacks %s: %s", want, pod)
 		}
@@ -247,6 +248,7 @@ func TestPutJobFile(t *testing.T) {
 	s, _, _, _ := testService()
 	k := &fakeFilesKube{}
 	s.k8s = k
+	withTestFileserver(t, s)
 	s.cfg.Jobs.InitImage = "reg/platform/base-python@sha256:abc"
 	// Every pod gets a server of its own, as it was built: its token and its mode.
 	addrs := map[string]string{}
@@ -323,12 +325,12 @@ func TestPutJobFile(t *testing.T) {
 	}
 	up, _ := json.Marshal(k.created[0])
 	ro, _ := json.Marshal(k.created[1])
-	for _, want := range []string{`"component":"upload"`, `"mountPath":"/data","name":"home","readOnly":false`, `{"mountPath":"/data/dhbw/project","name":"home","subPath":"project-shared"}`, `{"mountPath":"/data/dhbw/groups/g1","name":"home","subPath":"groups/0000aaaa"}`, `{"mountPath":"/data/dhbw/groups/g2","name":"home","readOnly":true,"subPath":"groups/0000bbbb"}`, `"rw"]`, `"dhbw-dirs","homes/a-dhbw-de`, `"dhbw/project","project-shared","dhbw/groups/g1","groups/0000aaaa","dhbw/groups/g2","groups/0000bbbb"]`} {
+	for _, want := range []string{`"component":"upload"`, `{"mountPath":"/data","name":"fs-0"}`, `{"mountPath":"/data/dhbw/project","name":"fs-1"}`, `{"mountPath":"/data/dhbw/groups/g1","name":"fs-2"}`, `{"mountPath":"/data/dhbw/groups/g2","name":"fs-3","readOnly":true}`, `"rw"]`, `"dhbw-dirs","h","dhbw/project","h","dhbw/groups/g1","h","dhbw/groups/g2","h"]`} {
 		if !strings.Contains(string(up), want) {
 			t.Errorf("upload pod lacks %s: %s", want, up)
 		}
 	}
-	for _, want := range []string{`"component":"files"`, `"mountPath":"/data","name":"home","readOnly":true`, `{"mountPath":"/data/dhbw/project","name":"home","readOnly":true,"subPath":"project-shared"}`, `{"mountPath":"/data/dhbw/groups/g1","name":"home","readOnly":true,"subPath":"groups/0000aaaa"}`, `"ro"]`} {
+	for _, want := range []string{`"component":"files"`, `{"mountPath":"/data","name":"fs-0","readOnly":true}`, `{"mountPath":"/data/dhbw/project","name":"fs-1","readOnly":true}`, `{"mountPath":"/data/dhbw/groups/g1","name":"fs-2","readOnly":true}`, `"ro"]`} {
 		if !strings.Contains(string(ro), want) {
 			t.Errorf("reading pod lacks %s: %s", want, ro)
 		}
@@ -346,7 +348,7 @@ func TestPutJobFile(t *testing.T) {
 	if len(k.created) != 3 {
 		t.Fatalf("pods created: %d, want a third for the reader's access", len(k.created))
 	}
-	if b, _ := json.Marshal(k.created[2]); !strings.Contains(string(b), `{"mountPath":"/data/dhbw/project","name":"home","readOnly":true,"subPath":"project-shared"}`) {
+	if b, _ := json.Marshal(k.created[2]); !strings.Contains(string(b), `{"mountPath":"/data/dhbw/project","name":"fs-1","readOnly":true}`) {
 		t.Errorf("reader's upload pod writes the shared folder: %s", b)
 	}
 	roName := k.created[1]["metadata"].(map[string]any)["name"].(string)

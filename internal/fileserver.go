@@ -45,7 +45,6 @@ type fileserverLoop struct {
 	ws       *workspace.Service
 	access   *access.Service
 	usage    usage.Store
-	bookTo   usage.ProjectOf
 	remove   bool // WORKSPACE_GROUP_DIRS_REMOVE
 	log      *zap.SugaredLogger
 	lastBook time.Time
@@ -102,7 +101,7 @@ func (l *fileserverLoop) run(ctx context.Context) {
 	l.bookUsage(ctx, reply.Usage, now)
 }
 
-// usedBy are the people with usage in each project in the last year, whose homes stay (as in QuotaPlanFor).
+// usedBy are the people with usage in each project in the last year, whose homes stay (FileserverProjects).
 func (l *fileserverLoop) usedBy(ctx context.Context, now time.Time) (map[string][]string, error) {
 	rows, err := l.usage.Range(ctx, now.AddDate(-1, 0, 0), now)
 	if err != nil {
@@ -123,11 +122,7 @@ func (l *fileserverLoop) bookUsage(ctx context.Context, used map[string]int64, n
 		l.log.Warnw("fileserver: usage not booked", "error", err)
 		return
 	}
-	rows, err := usage.HomeRows(ctx, l.usage, totals, l.bookTo, now)
-	if err == nil {
-		err = l.usage.Add(ctx, rows)
-	}
-	if err != nil {
+	if err := l.usage.Add(ctx, usage.HomeRows(totals, now)); err != nil {
 		l.log.Warnw("fileserver: sizes not booked", "error", err)
 	}
 	agent := l.gpu.FileserverAgent()

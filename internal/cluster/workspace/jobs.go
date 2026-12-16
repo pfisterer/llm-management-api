@@ -9,7 +9,7 @@ import (
 	"github.com/pfisterer/cloud-self-service-golib/msg"
 )
 
-// Batch jobs (docs/architektur.md "Batch-Jobs"): GPU jobs without a workspace, in the project's volume and environment. What a project allows (JobsPerPerson, JobMaxHours, BatchPriority) is checked here; the GPU part builds the job and keeps it. In a tree project whose budgets set batch jobs (TreeProject.BatchJobs) the first two are the tree's (Project.TreeJobs), else the admins'.
+// Batch jobs (docs/architektur.md "Batch-Jobs"): GPU jobs without a workspace, in the project's storage and environment. What a project allows (JobsPerPerson, JobMaxHours, BatchPriority) is checked here; the GPU part builds the job and keeps it. In a tree project whose budgets set batch jobs (TreeProject.BatchJobs) the first two are the tree's (Project.TreeJobs), else the admins'.
 
 // BatchGuaranteed is a project whose jobs are never evicted (BatchPriority).
 const BatchGuaranteed = "guaranteed"

@@ -1,6 +1,6 @@
 package workspace
 
-// Areas in the workspace: everything the platform mounts into a person's pods lies below ~/dhbw, every area a folder of the project's volume ws-<slug> mounted with subPath. They count against the project's storage like the homes, and they are kept apart by mounting, not by file permissions (every pod runs as UID 1000): a pod gets only the folders the person may see.
+// Areas in the workspace: everything the platform mounts into a person's pods lies below ~/dhbw, every area a folder of the project's directory ws-<slug> on the fileserver, mounted through the pod's own session (a share per area). They count against the project's storage like the homes, and they are kept apart by mounting, not by file permissions (every pod runs as UID 1000): a pod gets only the folders the person may see.
 
 import (
 	"context"
@@ -12,7 +12,7 @@ import (
 	"strings"
 )
 
-// The areas below the home (AreasDir): the project's shared folder at ProjectArea (in the volume project-shared), the groups at GroupsArea/<name> (in the volume groups/<id>).
+// The areas below the home (AreasDir): the project's shared folder at ProjectArea (in the project's directory project-shared), the groups at GroupsArea/<name> (in the project's directory groups/<id>).
 const (
 	AreasDir       = "dhbw"
 	ProjectArea    = AreasDir + "/project"
@@ -30,13 +30,13 @@ type Group struct {
 	Members  []string `json:"members" example:"user:a.b@dhbw.de"`
 	ReadOnly bool     `json:"read_only,omitempty"`
 	Archived bool     `json:"archived,omitempty"`
-	// StorageGB limits the group's folder (quotas.go); 0 = none, the project's volume is the bound.
+	// StorageGB limits the group's folder (quotas.go); 0 = none, the project's storage is the bound.
 	StorageGB int `json:"storage_gb,omitempty"`
 	// UsedGiB is how much the group's folder holds, from the last listing of the group folders (group_dirs.go), for the managers in their project list (so they know what removing it deletes); missing while unknown. Never stored, whatever a client sends.
 	UsedGiB *float64 `json:"used_gib,omitempty"`
 }
 
-// Area is a folder of the project's volume as a person's pods mount it: Mount relative to the home (below AreasDir), Dir the subPath in the volume.
+// Area is a folder of the project's directory as a person's pods mount it: Mount relative to the home (below AreasDir), Dir the folder in the project's directory.
 type Area struct {
 	Mount    string `json:"mount" example:"dhbw/groups/gruppe-1"`
 	Dir      string `json:"dir" example:"groups/3f9a1c2e"`

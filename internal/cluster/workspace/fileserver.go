@@ -1,6 +1,6 @@
 package workspace
 
-// Projects on the fileserver (aiaas-deployment docs/plan-fileserver-smb.md): instead of one JuiceFS volume per project, a Samba fileserver keeps every home, shared folder and group folder as a directory with its own XFS quota, and every server, job and files pod mounts only its own areas with a Samba user of its own (gpu fileserver.go). This file decides what the fileserver should hold (FileserverProjects) and books what it reports (SetFileserverUsage); the same limits as on JuiceFS (quotas.go), the same group folder plan (group_dirs.go).
+// Projects on the fileserver (aiaas-deployment docs/plan-fileserver-smb.md), where every project's workspace storage is: a Samba fileserver keeps every home, shared folder and group folder as a directory with its own XFS quota, and every server, job and files pod mounts only its own areas with a Samba user of its own (gpu fileserver.go). This file decides what the fileserver should hold (FileserverProjects) and books what it reports (SetFileserverUsage); the limits are those of quotas.go, the group folder plan that of group_dirs.go.
 
 import (
 	"context"
@@ -11,36 +11,22 @@ import (
 	"github.com/pfisterer/llm-management-api/internal/cluster/fileserver"
 )
 
-// Where a project's workspace storage is (Project.StorageBackend).
-const (
-	BackendJuiceFS = "juicefs"
-	BackendSMB     = "smb"
-)
+// BackendSMB is where every project's workspace storage is (Project.StorageBackend): the fileserver. The JuiceFS volumes (juicefs) are gone since 16.12.2026.
+const BackendSMB = "smb"
 
-// Backend is the project's storage: BackendSMB or BackendJuiceFS (also for empty).
-func (p Project) Backend() string {
-	if p.StorageBackend == BackendSMB {
-		return BackendSMB
-	}
-	return BackendJuiceFS
-}
-
-// SetStorageBackend moves a project's storage to another backend: only the switch, the data must be there already (aiaas-deployment, the move job). Admins only.
+// SetStorageBackend sets a project's storage switch; the fileserver (BackendSMB) is the only storage there is. Admins only.
 func (s *Service) SetStorageBackend(ctx context.Context, slug, backend, by string) (Project, error) {
-	if backend != BackendJuiceFS && backend != BackendSMB {
-		return Project{}, refuse("Speicher: juicefs oder smb.", "Storage: juicefs or smb.")
+	if backend != BackendSMB {
+		return Project{}, refuse("Speicher: nur smb.", "Storage: only smb.")
 	}
 	return s.store.Modify(ctx, slug, func(p *Project) error {
 		p.StorageBackend = backend
-		if backend == BackendJuiceFS {
-			p.StorageBackend = ""
-		}
 		p.UpdatedBy = by
 		return nil
 	})
 }
 
-// FileserverProjects is what the fileserver should hold for the projects on it: the project's size as the limit of all its directories together (the agent's group quota), every known home (members named as people and who used the project, as in QuotaPlanFor) with the project's home limit (none for managers), the shared folder and every group's folder (also an archived one: the managers still read it) with their limits; 0 = no limit, the directory is still counted. A project without storage, ended or on JuiceFS has none.
+// FileserverProjects is what the fileserver should hold for the projects on it: the project's size as the limit of all its directories together (the agent's group quota), every known home (members named as people and who used the project, as in QuotaPlanFor) with the project's home limit (none for managers), the shared folder and every group's folder (also an archived one: the managers still read it) with their limits; 0 = no limit, the directory is still counted. A project without storage or ended has none.
 func (s *Service) FileserverProjects(ctx context.Context, used map[string][]string, home func(ctx context.Context, email string) Home) ([]fileserver.Project, error) {
 	list, err := s.store.List(ctx)
 	if err != nil {
@@ -49,7 +35,7 @@ func (s *Service) FileserverProjects(ctx context.Context, used map[string][]stri
 	var out []fileserver.Project
 	now := s.now()
 	for _, p := range list {
-		if p.Backend() != BackendSMB || p.StorageGB <= 0 || !p.Active(now) {
+		if p.StorageGB <= 0 || !p.Active(now) {
 			continue
 		}
 		fp := fileserver.Project{Slug: p.Slug, LimitGiB: p.StorageGB}
@@ -102,19 +88,15 @@ func (s *Service) FileserverProjects(ctx context.Context, used map[string][]stri
 	return out, nil
 }
 
-// SetFileserverUsage books the agent's answer (used bytes per directory): the projects' totals for the storage view, the tree and the usage books (like the JuiceFS job's volumes), the group folders' sizes for the managers, and answers the group folder plan for them (GroupDirPlan: "remove <path>" or "would-remove <path>"). It returns the projects' totals in GiB by volume name (ws-<slug>), for usage.HomeRows.
+// SetFileserverUsage books the agent's answer (used bytes per directory): the projects' totals for the storage view, the tree and the usage books, the group folders' sizes for the managers, and answers the group folder plan for them (GroupDirPlan: "remove <path>" or "would-remove <path>"). It returns the projects' totals in GiB by volume name (ws-<slug>), for usage.HomeRows.
 func (s *Service) SetFileserverUsage(ctx context.Context, usage map[string]int64, remove bool) (map[string]float64, []string, error) {
 	list, err := s.store.List(ctx)
 	if err != nil {
 		return nil, nil, err
 	}
 	quota := map[string]int{}
-	onFS := map[string]bool{}
 	for _, p := range list {
 		quota[StoragePVCPrefix+p.Slug] = p.StorageGB
-		if p.Backend() == BackendSMB {
-			onFS[p.Slug] = true
-		}
 	}
 	totals := map[string]float64{}
 	var groups []GroupDir
@@ -137,20 +119,14 @@ func (s *Service) SetFileserverUsage(ctx context.Context, usage map[string]int64
 	now := s.now()
 	s.storage.mu.Lock()
 	s.storage.fsDirs, s.storage.fsAt = dirs, now
-	// The group folders of the fileserver's projects replace theirs in the listing; the JuiceFS job's stay.
-	kept := slices.DeleteFunc(slices.Clone(s.storage.groups), func(g GroupDir) bool {
-		slug, _, ok := splitGroupDir(g.Path)
-		return ok && onFS[slug]
-	})
-	s.storage.groups = append(kept, groups...)
-	all := slices.Clone(s.storage.groups)
+	s.storage.groups = slices.Clone(groups)
 	s.storage.mu.Unlock()
 	_ = s.saveReport(ctx, "fsdirs", dirs, now)
-	_ = s.saveReport(ctx, "groups", all, now)
+	_ = s.saveReport(ctx, "groups", groups, now)
 	return totals, GroupDirPlan(list, groups, remove, now), nil
 }
 
-// FileserverOrphans are the projects the fileserver holds data of (by the agent's usage answer) whose project has been gone for StorageGrace: to remove from the fileserver, like the JuiceFS volumes of Orphans. The same bookkeeping of first misses.
+// FileserverOrphans are the projects the fileserver holds data of (by the agent's usage answer) whose project has been gone for StorageGrace: to remove from the fileserver (their directory ws-<slug>).
 func (s *Service) FileserverOrphans(ctx context.Context, usage map[string]int64) ([]string, error) {
 	seen := map[string]bool{}
 	var vols []StorageVolume
@@ -160,15 +136,15 @@ func (s *Service) FileserverOrphans(ctx context.Context, usage map[string]int64)
 			continue
 		}
 		seen[vol] = true
-		vols = append(vols, StorageVolume{PVC: "fs:" + vol, Project: strings.TrimPrefix(vol, StoragePVCPrefix)})
+		vols = append(vols, StorageVolume{Dir: vol, Project: strings.TrimPrefix(vol, StoragePVCPrefix)})
 	}
-	gone, err := s.orphans(ctx, vols, "fs:")
+	gone, err := s.orphans(ctx, vols)
 	if err != nil {
 		return nil, err
 	}
 	out := make([]string, 0, len(gone))
 	for _, v := range gone {
-		out = append(out, strings.TrimPrefix(v.PVC, "fs:"))
+		out = append(out, v.Dir)
 	}
 	return out, nil
 }

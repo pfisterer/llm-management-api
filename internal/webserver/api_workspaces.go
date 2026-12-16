@@ -435,7 +435,7 @@ func (s *Server) deleteWorkspaceProject(c *gin.Context) {
 //
 //	@ID				getWorkspaceStorage
 //	@Summary		Workspace storage
-//	@Description	For admins: how full the workspace storage is. The directories of the JuiceFS file system with their used space and quota, largest first (a project's volume names its project), and the memory of the Valkey that holds the file system's metadata. Both as reported last by the hourly job; missing before its first report after a restart.
+//	@Description	For admins: how full the workspace storage is. The projects' directories on the fileserver with their used space and limit, largest first (a directory ws-<slug> names its project), as last booked from the fileserver's report (every 15 minutes); dirs_at missing before the first.
 //	@Tags			workspaces
 //	@Produce		json
 //	@Security		BearerAuth
@@ -496,16 +496,16 @@ func (s *Server) getGPUHours(c *gin.Context) {
 	c.JSON(http.StatusOK, r)
 }
 
-// StorageBackendRequest names where a project's files are.
+// StorageBackendRequest names where a project's files are: only smb (the fileserver) since the JuiceFS volumes are gone.
 type StorageBackendRequest struct {
-	Backend string `json:"backend" binding:"required" enums:"juicefs,smb"`
+	Backend string `json:"backend" binding:"required" enums:"smb"`
 }
 
 // setProjectStorageBackend godoc
 //
 //	@ID				setProjectStorageBackend
-//	@Summary		Move a project's storage switch
-//	@Description	For admins: whether the project's servers, jobs and file transfers use its JuiceFS volume or the fileserver. Only the switch: the files must have been moved before (aiaas-deployment, the move job), and running servers keep what they mounted until they stop.
+//	@Summary		Set a project's storage switch
+//	@Description	For admins: where the project's servers, jobs and file transfers find its files. Only smb (the fileserver) is accepted: every project is there since the JuiceFS volumes were removed (16.12.2026); anything else is refused with 400. Kept so existing callers do not break.
 //	@Tags			workspaces
 //	@Accept			json
 //	@Produce		json

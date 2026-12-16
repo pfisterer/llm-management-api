@@ -23,7 +23,7 @@ import (
 	"github.com/pfisterer/cloud-self-service-golib/retry"
 )
 
-// Files of a job (docs/architektur.md "Batch-Jobs", todo job_files): whoever only submits jobs has no workspace to fetch results from or to put a script and data into. A short-lived pod in the workspace namespace mounts the person's home folder of the project's volume (ws-<slug>, subPath homes/<slug>) and serves it to this service alone, over the pod network with a token of its own; this service streams it on. No exec into pods and no new rights in Kubernetes: the service already creates and deletes pods there (GPU kernels). The pod runs the hub's init image (a base with python3, prepulled on every node) with the small server files_server.py; its NetworkPolicy admits this service only. Besides the home the pod mounts the project's shared folder at its place in the home (project-shared), as workspaces and jobs do. Reading and writing are separate pods: the one that reads mounts both read-only (the admission policy holds it to that), only an upload starts one that may write (component=upload), the shared folder only for who may write it in a workspace (not a reader of the project).
+// Files of a job (docs/architektur.md "Batch-Jobs", todo job_files): whoever only submits jobs has no workspace to fetch results from or to put a script and data into. A short-lived pod in the workspace namespace mounts the person's home in the project through a session of its own on the fileserver (fileserver.go) and serves it to this service alone, over the pod network with a token of its own; this service streams it on. No exec into pods and no new rights in Kubernetes: the service already creates and deletes pods there (GPU kernels). The pod runs the hub's init image (a base with python3, prepulled on every node) with the small server files_server.py; its NetworkPolicy admits this service only. Besides the home the pod mounts the project's shared folder at its place in the home (project-shared), as workspaces and jobs do. Reading and writing are separate pods: the one that reads mounts both read-only (the admission policy holds it to that), only an upload starts one that may write (component=upload), the shared folder only for who may write it in a workspace (not a reader of the project).
 
 //go:embed files_server.py
 var filesServer string
@@ -99,7 +99,7 @@ func JobFilePath(p, root string) (string, bool) {
 	return rel, true
 }
 
-// ListJobFiles lists a folder of the home of the job's person in its project's volume, with the areas mounted below ~/dhbw (nil = none, for someone who only sees the job's folder); rel is relative to the home (JobFilePath has checked it).
+// ListJobFiles lists a folder of the home of the job's person in its project, with the areas mounted below ~/dhbw (nil = none, for someone who only sees the job's folder); rel is relative to the home (JobFilePath has checked it).
 func (s *Service) ListJobFiles(ctx context.Context, j Job, rel string, areas []workspace.Area) (JobFiles, error) {
 	ctx, cancel := context.WithTimeout(ctx, filesStart+30*time.Second)
 	defer cancel()
@@ -359,16 +359,15 @@ func (s *Service) startFilesPod(ctx context.Context, project, person string, acc
 	_, _ = rand.Read(b[:4])
 	p := &filesPod{key: filesKey(project, person, access, areas), name: filesApp + "-" + hex.EncodeToString(b[:4]), token: token, created: time.Now(), used: time.Now()}
 	ns := s.workspaceNamespace()
-	// On the fileserver the pod gets a session of its own, its home writable there so the init container can make the mount points; the pod mounts it read-only unless it is for uploads.
-	var claims []FSClaim
-	if s.fs != nil && s.storageBackendOf != nil && s.storageBackendOf(ctx, project) == workspace.BackendSMB {
-		var err error
-		claims, err = s.StartFSSession(ctx, FSFiles, p.name, project, person, FSAreas(project, person, areas, false))
-		if err != nil {
-			return nil, fmt.Errorf("files pod storage session: %w", err)
-		}
-		p.fs = true
+	// The pod gets a session of its own on the fileserver, its home writable there so the init container can make the mount points; the pod mounts it read-only unless it is for uploads.
+	if s.fs == nil {
+		return nil, errors.New("files pod: no fileserver for the project's files")
 	}
+	claims, err := s.StartFSSession(ctx, FSFiles, p.name, project, person, FSAreas(project, person, areas, false))
+	if err != nil {
+		return nil, fmt.Errorf("files pod storage session: %w", err)
+	}
+	p.fs = true
 	if err := s.k8s.do(ctx, http.MethodPost, "/api/v1/namespaces/"+ns+"/pods", s.filesPodObject(p, project, person, access, areas, claims), nil); err != nil {
 		if p.fs {
 			_ = s.EndFSSession(context.WithoutCancel(ctx), FSFiles, p.name)
@@ -382,7 +381,7 @@ func (s *Service) startFilesPod(ctx context.Context, project, person string, acc
 		s.dropFilesPod(context.WithoutCancel(ctx), p)
 		return nil, err
 	}
-	err := retry.Do(ctx, filesPoll, func(ctx context.Context) error {
+	err = retry.Do(ctx, filesPoll, func(ctx context.Context) error {
 		var pod struct {
 			Status struct {
 				Phase string `json:"phase"`
@@ -420,21 +419,15 @@ var errFilesNotUp = errors.New("files pod not up yet")
 
 var filesPoll = retry.Policy{Total: filesStart, Initial: 500 * time.Millisecond, Max: 500 * time.Millisecond}
 
-// filesPodObject is the files pod: the person's home folder of the project's volume at /data and their areas below /data/dhbw (workspace.Area), read-only unless the pod is for uploads (component=upload, its server then takes PUT; an area the person only reads stays read-only). The folders and the mount points in the home are made first as in a job (the folder of a person whose job never started may not exist yet, Kubernetes would create a missing subPath as root, and a read-only home cannot take a new mount point); the init image, nothing of the host, no service account, on a CPU node, ended by Kubernetes at filesDeadline.
+// filesPodObject is the files pod: the session's claims on the fileserver, the person's home at /data and their areas below /data/dhbw (workspace.Area), read-only unless the pod is for uploads (component=upload, its server then takes PUT; an area the person only reads stays read-only). The mount points in the home are made first as in a job (a read-only home cannot take a new mount point); the init image, nothing of the host, no service account, on a CPU node, ended by Kubernetes at filesDeadline.
 func (s *Service) filesPodObject(p *filesPod, project, person string, access filesAccess, areas []workspace.Area, claims []FSClaim) map[string]any {
-	home := "homes/" + HubUserSlug(person)
 	component, mode := "files", "ro"
 	if access != filesRead {
 		component, mode = "upload", "rw"
 	}
 	sec := map[string]any{"runAsUser": 1000, "runAsGroup": 100, "runAsNonRoot": true, "allowPrivilegeEscalation": false, "readOnlyRootFilesystem": true, "capabilities": map[string]any{"drop": []any{"ALL"}}}
-	volumes := []any{map[string]any{"name": "home", "persistentVolumeClaim": map[string]any{"claimName": "ws-" + project}}}
-	initC := areaDirsInit(s.cfg.Jobs.InitImage, home, areas, sec)
-	mounts := append([]any{map[string]any{"name": "home", "mountPath": "/data", "subPath": home, "readOnly": access == filesRead}}, areaMounts("/data", areas, access == filesRead)...)
-	if len(claims) > 0 {
-		volumes, mounts = fsPodVolumes(claims, "/data", access == filesRead)
-		initC = fsDirsInit(s.cfg.Jobs.InitImage, claims, sec)
-	}
+	volumes, mounts := fsPodVolumes(claims, "/data", access == filesRead)
+	initC := fsDirsInit(s.cfg.Jobs.InitImage, claims, sec)
 	return map[string]any{
 		"apiVersion": "v1", "kind": "Pod",
 		"metadata": map[string]any{

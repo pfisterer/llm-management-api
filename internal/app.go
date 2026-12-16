@@ -358,13 +358,6 @@ func run(cfg Config, log *zap.SugaredLogger) error {
 					return fmt.Errorf("fileserver: %w", err)
 				}
 				log.Infow("fileserver enabled", "url", cfg.FileserverURL, "address", cfg.FileserverAddress)
-				gpuSvc.SetStorageBackendOf(func(ctx context.Context, project string) string {
-					p, err := wsSvc.Get(ctx, project)
-					if err != nil {
-						return workspace.BackendJuiceFS
-					}
-					return p.Backend()
-				})
 			}
 			// Builds from private repositories: cloned with the project's access, into the private Harbor project, pulled with its robot through the project's pull secret.
 			gpuSvc.SetGitAuth(wsSvc.CredentialFor)
@@ -625,8 +618,8 @@ func run(cfg Config, log *zap.SugaredLogger) error {
 	if gpuSvc != nil && cfg.GPUHubToken != "" {
 		// JupyterHub in the GPU cluster asks here who may log in and how many GPUs they get (reached through the WireGuard link only).
 		servers = append(servers, &http.Server{Addr: cfg.GPUHubBind, Handler: webserver.GPUHubRouter(webserver.GPUHubOptions{Access: accessSvc,
-			Token: cfg.GPUHubToken, Usage: st.usage, Project: bookTo, Workspaces: wsSvc, SelfServiceURL: cfg.SelfServiceURL,
-			Keys: keySvc, Quota: quota, MasterKey: cfg.LiteLLMMasterKey, Gateway: cfg.LiteLLMGatewayURL, APIURL: cfg.APIURL, Limits: aliasView, Kernels: gpuSvc, API: srv, GroupDirsRemove: cfg.GroupDirsRemove, Log: log}, cfg.DevMode), ReadHeaderTimeout: 10 * time.Second})
+			Token: cfg.GPUHubToken, Workspaces: wsSvc, SelfServiceURL: cfg.SelfServiceURL,
+			Keys: keySvc, Quota: quota, MasterKey: cfg.LiteLLMMasterKey, Gateway: cfg.LiteLLMGatewayURL, APIURL: cfg.APIURL, Limits: aliasView, Kernels: gpuSvc, API: srv, Log: log}, cfg.DevMode), ReadHeaderTimeout: 10 * time.Second})
 	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -698,7 +691,7 @@ func run(cfg Config, log *zap.SugaredLogger) error {
 		gpuSvc.SetPyPICache(ctx, cfg.PyPICacheURL)
 		// The fileserver (fileserver.go): every minute the sessions whose owner is gone end and the agent gets the whole state.
 		if gpuSvc.Fileserver() {
-			fl := &fileserverLoop{gpu: gpuSvc, ws: wsSvc, access: accessSvc, usage: st.usage, bookTo: bookTo, remove: cfg.GroupDirsRemove, log: log}
+			fl := &fileserverLoop{gpu: gpuSvc, ws: wsSvc, access: accessSvc, usage: st.usage, remove: cfg.GroupDirsRemove, log: log}
 			if m := cfg.ManyFiles.Mode; m == manyfiles.ModeLog || m == manyfiles.ModeOn {
 				var mfStore manyfiles.Store = manyfiles.NewMemoryStore()
 				if st.db != nil {
@@ -712,15 +705,14 @@ func run(cfg Config, log *zap.SugaredLogger) error {
 		} else if cfg.FileserverURL != "" {
 			return errors.New("FILESERVER_URL needs WORKSPACE_CREDENTIALS_KEY")
 		}
-		// Every five minutes: budgets (W4) end the servers of people whose budget in the server's project is used up, storage is purged, and the project images, bases and credential secrets follow. Only the first two need the list of workspace pods; when it cannot be read, the rest still runs.
+		// Every five minutes: budgets (W4) end the servers of people whose budget in the server's project is used up, and the project images, bases and credential secrets follow. Only the budgets need the list of workspace pods; when it cannot be read, the rest still runs. The data of deleted projects goes with the fileserver loop (fileserver.go, FileserverOrphans).
 		background.Every(ctx, log, "five_minutes", 5*time.Minute, false, func(ctx context.Context) {
 			if pods, err := gpuSvc.WorkspacePods(ctx); err != nil {
-				log.Warnw("budget: listing workspaces failed, budgets and storage wait for the next round", "error", err)
+				log.Warnw("budget: listing workspaces failed, budgets wait for the next round", "error", err)
 			} else {
 				wsSvc.Enforce(ctx, runningServers(pods), func(ctx context.Context, person, server string) error {
 					return gpuSvc.EndServer(ctx, person, server, research.EndBudget)
 				}, log)
-				purgeStorage(ctx, gpuSvc, wsSvc, pods, log)
 			}
 			// Project images (docs/bauplan.md 10.12): rebuilt on a new notebook-base, and kept on the nodes.
 			if err := gpuSvc.RebaseProjectImages(ctx); err != nil {
@@ -814,39 +806,6 @@ func openRoleProvider(cfg Config, log *zap.SugaredLogger) (roleprovider.Provider
 		}, nil
 	default:
 		return nil, fmt.Errorf("unsupported ROLE_PROVIDER_TYPE %q", cfg.RoleProviderType)
-	}
-}
-
-// purgeStorage deletes the volumes of projects that are gone (deleted in the budget tree or by an admin): first it ends the servers still running in such a project, then it deletes the volume, which removes the members' homes and the shared folder. Workspace.Orphans waits two passes before it names a volume, so a briefly wrong project list deletes nothing.
-func purgeStorage(ctx context.Context, gpuSvc *gpu.Service, wsSvc *workspace.Service, pods []gpu.WorkspacePod, log *zap.SugaredLogger) {
-	vols, err := gpuSvc.ProjectVolumes(ctx)
-	if err != nil {
-		log.Warnw("storage: listing volumes failed", "error", err)
-		return
-	}
-	in := make([]workspace.StorageVolume, 0, len(vols))
-	for _, v := range vols {
-		in = append(in, workspace.StorageVolume{PVC: v.PVC, Project: v.Project})
-	}
-	orphans, err := wsSvc.Orphans(ctx, in)
-	if err != nil {
-		log.Warnw("storage: projects not readable, nothing deleted", "error", err)
-		return
-	}
-	for _, v := range orphans {
-		for _, p := range pods {
-			// Kernels end with their server; a batch job keeps the volume (in use) until it ends, at the latest after its maximum.
-			if p.Project == v.Project && workspace.IsServerProfile(p.Profile) {
-				if err := gpuSvc.EndServer(ctx, p.Person, p.Server, research.EndProjectDeleted); err != nil {
-					log.Warnw("storage: ending a server of a deleted project failed", "project", v.Project, "person", p.Person, "server", p.Server, "error", err)
-				}
-			}
-		}
-		if err := gpuSvc.DeleteVolume(ctx, v.PVC); err != nil {
-			log.Warnw("storage: deleting a volume failed", "pvc", v.PVC, "error", err)
-			continue
-		}
-		log.Infow("storage: volume of a deleted project deleted", "pvc", v.PVC, "project", v.Project)
 	}
 }
 

@@ -11,6 +11,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/pfisterer/llm-management-api/internal/cluster/fileserver"
 	"github.com/pfisterer/llm-management-api/internal/cluster/gpu"
 	"github.com/pfisterer/llm-management-api/internal/cluster/workspace"
 	"go.uber.org/zap"
@@ -328,19 +329,19 @@ func TestJobUploadRights(t *testing.T) {
 		e.h.ServeHTTP(rec, req)
 		return rec.Code, rec.Body.Bytes()
 	}
-	// uploadPods are the homes (subPath) the upload pods created so far write into.
-	uploadPods := func() map[string]bool {
+	// uploadPodOf tells whether an upload pod created so far writes into the person's home in the project (its session's volume at /data).
+	uploadPodOf := func(project, person string) bool {
 		e.kube.mu.Lock()
 		defer e.kube.mu.Unlock()
-		out := map[string]bool{}
 		for _, o := range e.kube.objects {
 			labels, _ := o["metadata"].(map[string]any)["labels"].(map[string]any)
 			if labels["app"] == "dhbw-files" && labels["component"] == "upload" {
-				c := o["spec"].(map[string]any)["containers"].([]any)[0].(map[string]any)
-				out[c["volumeMounts"].([]any)[0].(map[string]any)["subPath"].(string)] = true
+				if found, ro := e.kube.mountsDir(o, "/data", fileserver.HomeDir(project, gpu.HubUserSlug(person))); found && !ro {
+					return true
+				}
 			}
 		}
-		return out
+		return false
 	}
 	for _, a := range e.actors(t) {
 		w, found := matrix[a.name]
@@ -361,8 +362,8 @@ func TestJobUploadRights(t *testing.T) {
 				if who == "" {
 					who = jzMember
 				}
-				if !uploadPods()["homes/"+gpu.HubUserSlug(who)] {
-					t.Errorf("%s: no upload pod of %s: %v", a.name, who, uploadPods())
+				if !uploadPodOf(project, who) {
+					t.Errorf("%s: no upload pod of %s in %s", a.name, who, project)
 				}
 			}
 		}
@@ -397,10 +398,11 @@ func TestJobUploadRights(t *testing.T) {
 		if labels["component"] != "upload" {
 			continue
 		}
+		project, _ := o["metadata"].(map[string]any)["labels"].(map[string]any)["dhbw.cloud/project"].(string)
 		mounts := o["spec"].(map[string]any)["containers"].([]any)[0].(map[string]any)["volumeMounts"].([]any)
-		home, shared := mounts[0].(map[string]any), mounts[1].(map[string]any)
-		ro, _ := shared["readOnly"].(bool)
-		if home["readOnly"] != false || shared["subPath"] != "project-shared" || shared["mountPath"] != "/data/dhbw/project" || ro {
+		home, _ := mounts[0].(map[string]any)["readOnly"].(bool)
+		shared, ro := e.kube.mountsDir(o, "/data/dhbw/project", fileserver.SharedDir(project))
+		if home || !shared || ro {
 			t.Errorf("upload pod mounts: %v", mounts)
 		}
 	}

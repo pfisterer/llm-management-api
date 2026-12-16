@@ -1,6 +1,6 @@
 package gpu
 
-// Sessions on the fileserver (aiaas-deployment docs/plan-fileserver-smb.md, fileserver package): for a project on the fileserver (workspace.BackendSMB) every server, batch job and files pod gets a Samba user of its own with a random password, allowed into exactly the areas the person may see, and mounts them through static PVs of csi-driver-smb with nodeStageSecretRef: the kubelet hands the session's Secret to the driver on the pod's node only. Ending the session deletes the user on the fileserver, which closes its connections at once, then the Kubernetes objects.
+// Sessions on the fileserver (aiaas-deployment docs/plan-fileserver-smb.md, fileserver package): for every project (all of them are on the fileserver, workspace.BackendSMB) every server, batch job and files pod gets a Samba user of its own with a random password, allowed into exactly the areas the person may see, and mounts them through static PVs of csi-driver-smb with nodeStageSecretRef: the kubelet hands the session's Secret to the driver on the pod's node only. Ending the session deletes the user on the fileserver, which closes its connections at once, then the Kubernetes objects.
 //
 // Objects of a session <id> in the workspace namespace: Secret fs-sess-<id> (username, password), and per area n a PVC fs-sess-<id>-<n> bound to the PV of the same name; all labelled dhbw.cloud/fs-session=<id>. The password is kept sealed in the database too: the agent's state push carries every live session, so a fileserver rebuilt after a takeover lets them in again.
 
@@ -599,9 +599,4 @@ func fsDirsInit(image string, claims []FSClaim, sec map[string]any) map[string]a
 		"resources":       map[string]any{"requests": map[string]any{"cpu": "10m", "memory": "32Mi"}, "limits": map[string]any{"memory": "128Mi"}},
 		"volumeMounts":    []any{map[string]any{"name": "fs-0", "mountPath": "/ws/h"}},
 	}
-}
-
-// SetStorageBackendOf tells the files pods where a project's files are.
-func (s *Service) SetStorageBackendOf(f func(ctx context.Context, project string) string) {
-	s.storageBackendOf = f
 }

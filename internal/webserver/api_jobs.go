@@ -19,7 +19,7 @@ import (
 	"github.com/pfisterer/llm-management-api/internal/llm/keys"
 )
 
-// Batch jobs (docs/architektur.md "Batch-Jobs"): GPU jobs without a workspace, in the project's volume and environment. People see and cancel their own jobs, the project's managers and admins all of the project.
+// Batch jobs (docs/architektur.md "Batch-Jobs"): GPU jobs without a workspace, in the project's storage and environment. People see and cancel their own jobs, the project's managers and admins all of the project.
 
 // SubmitJobRequest is a job to run: in a project (and GPU class, optional when it has one), a shell command or a notebook (papermill), relative to the home.
 type SubmitJobRequest struct {
@@ -140,7 +140,7 @@ func checkAndSubmitJob(ctx context.Context, ws *workspace.Service, g *gpu.Servic
 		return gpu.Job{}, &workspace.Refusal{Reason: noActiveProject(req.Project)}
 	}
 	spec := gpu.JobSpec{Name: req.Name, Person: a.person, Project: req.Project, Class: grant.GPUClass, GPUs: 1, MaxHours: grant.MaxHours, Guaranteed: grant.Guaranteed && !req.Preemptible,
-		Image: hp.ProjectImage, Archs: hp.ImageArchs, PullSecret: hp.PullSecret, Areas: hp.Areas, ScratchGB: hp.ScratchGB, StorageGB: hp.StorageGB, Backend: hp.StorageBackend,
+		Image: hp.ProjectImage, Archs: hp.ImageArchs, PullSecret: hp.PullSecret, Areas: hp.Areas, ScratchGB: hp.ScratchGB, StorageGB: hp.StorageGB,
 		Command: req.Command, Notebook: req.Notebook, WorkingDir: req.WorkingDir}
 	if err := jobLLMKey(ctx, ws, k, a, req, &spec); err != nil {
 		return gpu.Job{}, err
@@ -480,7 +480,7 @@ func (s *Server) jobFile(c *gin.Context) (gpu.Job, string, []workspace.Area, boo
 //
 //	@ID				listGPUJobFiles
 //	@Summary		Files of a batch job
-//	@Description	A folder of the home the job ran in (the person's home in the project's volume), read by a short-lived pod, also when the job has ended and without a workspace. path is relative to the home; without it the job's folder ~/jobs/<name> (output, checkpoints). The job's person reads their whole home, with their areas below dhbw/ (the project's shared folder at dhbw/project, their groups at dhbw/groups/<name>), while a member of the project; the project's managers and admins, and the person after leaving it, only the job's folder. Symbolic links are listed, not followed. The first request may take a few seconds.
+//	@Description	A folder of the home the job ran in (the person's home in the project, on the fileserver), read by a short-lived pod, also when the job has ended and without a workspace. path is relative to the home; without it the job's folder ~/jobs/<name> (output, checkpoints). The job's person reads their whole home, with their areas below dhbw/ (the project's shared folder at dhbw/project, their groups at dhbw/groups/<name>), while a member of the project; the project's managers and admins, and the person after leaving it, only the job's folder. Symbolic links are listed, not followed. The first request may take a few seconds.
 //	@Tags			gpu
 //	@Produce		json
 //	@Security		BearerAuth

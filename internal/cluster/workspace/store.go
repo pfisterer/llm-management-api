@@ -250,7 +250,7 @@ func (s *GormStore) Delete(ctx context.Context, slug string) error {
 	return nil
 }
 
-// storageReport is the last storage report of one kind ("dirs", "valkey") as JSON, so a restart of the service does not lose what the hourly job measured.
+// storageReport is the last storage report of one kind ("fsdirs", "groups"; "dirs" and "valkey" of the JuiceFS job are left over and no longer read) as JSON, so a restart of the service does not lose what the fileserver reported.
 type storageReport struct {
 	Kind string `gorm:"primaryKey"`
 	Body string `gorm:"type:text"`

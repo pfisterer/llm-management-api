@@ -1,6 +1,6 @@
 package gpu
 
-// The areas below ~/dhbw (workspace.Area) in the pods this service builds: batch jobs and the files pods. The hub mounts the same for the servers (jupyterhub-values.yaml.j2, dhbw_storage_pod), the GPU kernel pods take the server's mounts.
+// The areas below ~/dhbw (workspace.Area) in the pods this service builds: batch jobs and the files pods, each through its session on the fileserver (fileserver.go). The hub mounts the same for the servers (jupyterhub-values.yaml.j2), the GPU kernel pods take the server's mounts.
 
 import (
 	"crypto/sha256"
@@ -10,7 +10,7 @@ import (
 	"github.com/pfisterer/llm-management-api/internal/cluster/workspace"
 )
 
-// areaDirsScript runs in the init container dhbw-dirs with the volume at /ws, as the person: it makes the home ($1), each area's folder in the volume and its mount point in the home (the remaining arguments, home-relative mount and volume dir in turns), so that none appears as root's (Kubernetes would create a missing subPath or mount point as root), and writes the README of ~/dhbw. The empty mount point ~/project-shared of the shared folder's former place goes.
+// areaDirsScript runs in the init container dhbw-dirs (fsDirsInit) with the home at /ws/$1, as the person: it makes the home, each area's mount point in it and the folder below /ws the remaining arguments name (home-relative mount and dir in turns; on the fileserver the dir is the home itself, which exists), so that none appears as root's (Kubernetes would create a missing mount point as root), and writes the README of ~/dhbw. The empty mount point ~/project-shared of the shared folder's former place goes.
 const areaDirsScript = `set -e
 h="/ws/$1"; shift
 mkdir -p "$h"
@@ -29,35 +29,6 @@ The DHBW Cloud mounts shared folders here:
   project/          the project's shared folder
   groups/<group>/   the folders of your groups
 Others see what is here. Keep your own files in your home.`
-
-// areaDirsInit is the init container dhbw-dirs of a pod with the person's home folder home (homes/<slug>) and the areas.
-func areaDirsInit(image, home string, areas []workspace.Area, sec map[string]any) map[string]any {
-	cmd := []any{"sh", "-c", areaDirsScript, "dhbw-dirs", home}
-	for _, a := range areas {
-		cmd = append(cmd, a.Mount, a.Dir)
-	}
-	return map[string]any{
-		"name": "dhbw-dirs", "image": image,
-		"command":         cmd,
-		"env":             []any{envVar("DHBW_AREAS_README", AreasReadme)},
-		"securityContext": sec,
-		"resources":       map[string]any{"requests": map[string]any{"cpu": "10m", "memory": "32Mi"}, "limits": map[string]any{"memory": "128Mi"}},
-		"volumeMounts":    []any{map[string]any{"name": "home", "mountPath": "/ws"}},
-	}
-}
-
-// areaMounts are the mounts of the areas below the folder at (the home, or /data in a files pod); readOnly forces all of them read-only.
-func areaMounts(at string, areas []workspace.Area, readOnly bool) []any {
-	out := []any{}
-	for _, a := range areas {
-		m := map[string]any{"name": "home", "mountPath": at + "/" + a.Mount, "subPath": a.Dir}
-		if readOnly || a.ReadOnly {
-			m["readOnly"] = true
-		}
-		out = append(out, m)
-	}
-	return out
-}
 
 // areasKey tells area sets apart in the key of a files pod: a person whose groups changed gets a new pod rather than the old mounts.
 func areasKey(areas []workspace.Area) string {

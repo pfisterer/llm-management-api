@@ -16,6 +16,7 @@ import (
 
 	"github.com/pfisterer/cloud-self-service-golib/page"
 	"github.com/pfisterer/cloud-self-service-golib/token"
+	"github.com/pfisterer/llm-management-api/internal/cluster/fileserver"
 	"github.com/pfisterer/llm-management-api/internal/cluster/gpu"
 	"github.com/pfisterer/llm-management-api/internal/cluster/usage"
 	"github.com/pfisterer/llm-management-api/internal/cluster/workspace"
@@ -25,12 +26,12 @@ import (
 
 // Rights matrix of the batch-job API /v1/gpu/jobs (docs/architektur.md "Batch-Jobs", todo job_submit "Test der API-Rechte"): for every operation, who may — member (own jobs, others' jobs in the same project), reader, manager, outsider (other project, no project), fleet admin, platform admin, acting on behalf (X-Act-As), API tokens (writable, read-only). The GPU cluster is a fake Kubernetes API over TLS, the rest is the real server.
 
-// jobKube is a fake Kubernetes API for the job routes: it keeps what was created, answers a project volume as existing and big enough, and lists no pods.
+// jobKube is a fake Kubernetes API for the job routes: it keeps what was created (the jobs, files pods and the fileserver sessions' volumes) and lists no pods.
 type jobKube struct {
 	mu      sync.Mutex
 	objects map[string]map[string]any
-	// onPVC runs on every read of a project volume, before the answer (the race test holds requests there).
-	onPVC func()
+	// onQueue runs on every read of a project's job queue, before the answer (the race test holds requests there).
+	onQueue func()
 	// servers are the running workspace servers by pod address: whose they are and their project (the workspace caller's lookup).
 	servers map[string][2]string
 }
@@ -38,6 +39,9 @@ type jobKube struct {
 func (k *jobKube) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
 	p := r.URL.Path
+	if r.Method == http.MethodGet && strings.Contains(p, "/clusterqueues/job-") && k.onQueue != nil {
+		k.onQueue()
+	}
 	switch {
 	case r.Method == http.MethodGet && strings.HasSuffix(p, "/pods") && strings.Contains(r.URL.Query().Get("labelSelector"), "singleuser-server"):
 		ip, _ := strings.CutPrefix(strings.Split(r.URL.Query().Get("fieldSelector"), ",")[0], "status.podIP=")
@@ -53,12 +57,6 @@ func (k *jobKube) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	case r.Method == http.MethodGet && strings.Contains(p, "/pods/dhbw-files-"):
 		_, _ = fmt.Fprint(w, `{"status":{"phase":"Running","podIP":"127.0.0.1"}}`)
-		return
-	case r.Method == http.MethodGet && strings.Contains(p, "/persistentvolumeclaims/ws-"):
-		if k.onPVC != nil {
-			k.onPVC()
-		}
-		_, _ = fmt.Fprint(w, `{"spec":{"resources":{"requests":{"storage":"100Gi"}}}}`)
 		return
 	case r.Method == http.MethodGet && strings.HasSuffix(p, "/pods"):
 		_, _ = fmt.Fprint(w, `{"items":[]}`)
@@ -87,6 +85,59 @@ func (k *jobKube) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	default:
 		_, _ = fmt.Fprint(w, `{}`)
 	}
+}
+
+// testFSAddress is the fileserver's address in the job tests; a volume of a session mounts //testFSAddress/<share>.
+const testFSAddress = "10.0.0.9"
+
+// fsAgent is a fileserver agent that takes every session: every project's files are on the fileserver.
+type fsAgent struct{}
+
+func (fsAgent) ApplyState(context.Context, fileserver.State) (fileserver.StateReply, error) {
+	return fileserver.StateReply{}, nil
+}
+func (fsAgent) AddSession(context.Context, fileserver.Session) error { return nil }
+func (fsAgent) DeleteSession(context.Context, string) error          { return nil }
+func (fsAgent) Remove(context.Context, string) error                 { return nil }
+
+// mountsDir tells whether the pod object o (a Job's template or a Pod) mounts the fileserver directory dir at mountPath: a claim of its session whose volume (the PV the fake keeps) is dir's share. readOnly is whether that mount is read-only. Call with k.mu held.
+func (k *jobKube) mountsDir(o map[string]any, mountPath, dir string) (found, readOnly bool) {
+	spec, _ := o["spec"].(map[string]any)
+	if tpl, ok := spec["template"].(map[string]any); ok {
+		spec, _ = tpl["spec"].(map[string]any)
+	}
+	claims := map[string]string{}
+	vols, _ := spec["volumes"].([]any)
+	for _, v := range vols {
+		v := v.(map[string]any)
+		if pvc, ok := v["persistentVolumeClaim"].(map[string]any); ok {
+			claims[v["name"].(string)], _ = pvc["claimName"].(string)
+		}
+	}
+	containers, _ := spec["containers"].([]any)
+	if len(containers) == 0 {
+		return false, false
+	}
+	mounts, _ := containers[0].(map[string]any)["volumeMounts"].([]any)
+	for _, m := range mounts {
+		m := m.(map[string]any)
+		if m["mountPath"] != mountPath {
+			continue
+		}
+		pv := k.objects["/api/v1/persistentvolumes/"+claims[fmt.Sprint(m["name"])]]
+		csi, _ := pv["spec"].(map[string]any)["csi"].(map[string]any)
+		attrs, _ := csi["volumeAttributes"].(map[string]any)
+		ro, _ := m["readOnly"].(bool)
+		return attrs["source"] == "//"+testFSAddress+"/"+fileserver.ShareName(dir), ro
+	}
+	return false, false
+}
+
+// jobMounts is mountsDir for the Job of a job id.
+func (k *jobKube) jobMounts(id, mountPath, dir string) (found, readOnly bool) {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	return k.mountsDir(k.objects["/apis/batch/v1/namespaces/jupyterhub/jobs/"+id], mountPath, dir)
 }
 
 // jobObject is the batch/v1 Job created for a job id, as JSON.
@@ -147,6 +198,9 @@ func newJobEnv(t *testing.T, opts ...func(*Options, *gpu.Config)) *jobEnv {
 	}
 	jobs := gpu.NewMemoryJobStore()
 	g.SetJobStore(jobs)
+	if err := g.SetFileserver(gpu.FileserverConfig{Address: testFSAddress, Key: make([]byte, 32)}, fsAgent{}, gpu.NewMemoryFSSessionStore()); err != nil {
+		t.Fatal(err)
+	}
 
 	store := workspace.NewMemoryStore()
 	ws := workspace.NewService(store, workspace.Config{}, func(context.Context) ([]workspace.Running, error) { return nil, nil })
@@ -471,20 +525,21 @@ func TestJobInputsAndMounts(t *testing.T) {
 		t.Errorf("working dir: %s", obj)
 	}
 
-	// Mounts: the person's own home folder in the project's volume; the shared folder read-only for a reader only.
-	memberJob := e.kube.jobObject(e.submit(t, jzMember, SubmitJobRequest{Project: "t-kurs", Command: "x"}))
-	readerJob := e.kube.jobObject(e.submit(t, jzReader, SubmitJobRequest{Project: "t-kurs", Command: "x"}))
-	if !strings.Contains(memberJob, `"subPath":"`+"homes/"+gpu.HubUserSlug(jzMember)+`"`) || !strings.Contains(readerJob, `"subPath":"`+"homes/"+gpu.HubUserSlug(jzReader)+`"`) {
-		t.Errorf("home mounts:\n%s\n%s", memberJob, readerJob)
-	}
-	// Who writes the shared folder is the project's setting (shared_write, here every member), not the role: a reader writes it like a member.
-	for _, o := range []string{memberJob, readerJob} {
-		if strings.Contains(o, `"readOnly":true`) || !strings.Contains(o, `{"mountPath":"/home/jovyan/dhbw/project","name":"home","subPath":"project-shared"}`) {
-			t.Errorf("shared folder not writable: %s", o)
+	// Mounts: the person's own home folder in the project, through the job's session on the fileserver; the shared folder read-only for a reader only.
+	memberID := e.submit(t, jzMember, SubmitJobRequest{Project: "t-kurs", Command: "x"})
+	readerID := e.submit(t, jzReader, SubmitJobRequest{Project: "t-kurs", Command: "x"})
+	memberJob, readerJob := e.kube.jobObject(memberID), e.kube.jobObject(readerID)
+	for id, who := range map[string]string{memberID: jzMember, readerID: jzReader} {
+		if found, ro := e.kube.jobMounts(id, gpu.HomeDir, fileserver.HomeDir("t-kurs", gpu.HubUserSlug(who))); !found || ro {
+			t.Errorf("home of %s not mounted writable: %s", who, e.kube.jobObject(id))
+		}
+		// Who writes the shared folder is the project's setting (shared_write, here every member), not the role: a reader writes it like a member.
+		if found, ro := e.kube.jobMounts(id, gpu.HomeDir+"/dhbw/project", fileserver.SharedDir("t-kurs")); !found || ro {
+			t.Errorf("shared folder not writable for %s: %s", who, e.kube.jobObject(id))
 		}
 	}
 	for _, o := range []string{memberJob, readerJob} {
-		for _, want := range []string{`"automountServiceAccountToken":false`, `"allowPrivilegeEscalation":false`, `"runAsUser":1000`, `"claimName":"ws-t-kurs"`} {
+		for _, want := range []string{`"automountServiceAccountToken":false`, `"allowPrivilegeEscalation":false`, `"runAsUser":1000`, `"claimName":"fs-sess-`} {
 			if !strings.Contains(o, want) {
 				t.Errorf("job lacks %s: %s", want, o)
 			}
@@ -496,7 +551,7 @@ func TestJobInputsAndMounts(t *testing.T) {
 	if _ = json.Unmarshal(body, &j); code != http.StatusCreated {
 		t.Fatalf("admin as reader: %d %s", code, body)
 	}
-	if o := e.kube.jobObject(j.ID); !strings.Contains(o, "homes/"+gpu.HubUserSlug(jzReader)) {
-		t.Errorf("job on behalf of a reader: %s", o)
+	if found, _ := e.kube.jobMounts(j.ID, gpu.HomeDir, fileserver.HomeDir("t-kurs", gpu.HubUserSlug(jzReader))); !found {
+		t.Errorf("job on behalf of a reader: %s", e.kube.jobObject(j.ID))
 	}
 }

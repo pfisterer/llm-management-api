@@ -96,7 +96,7 @@ type Project struct {
 	LLMModels []string `json:"llm_models" gorm:"column:llm_models;serializer:json"`
 	// BatchPriority is how the project's batch jobs run, from the budget tree: BatchGuaranteed (priority as a workspace, never evicted) or empty, preemptible (a workspace of the class evicts the job, which starts again from the beginning).
 	BatchPriority string `json:"batch_priority,omitempty" gorm:"column:batch_priority" enums:"guaranteed"`
-	// StorageGB is the project's workspace storage in GB, from the budget tree: one volume for the homes of its members and their shared folder (StoragePVCPrefix); 0 = no volume, servers then start with an empty home that is lost when they end.
+	// StorageGB is the project's workspace storage in GB, from the budget tree: one directory on the fileserver for the homes of its members, their shared folder and the groups' folders (StoragePVCPrefix); 0 = no storage, servers then start with an empty home that is lost when they end.
 	StorageGB int `json:"storage_gb" gorm:"column:storage_gb"`
 	// DeleteAt is the day the budget tree deletes the project with its workspace storage (its end plus a grace period); nil = not planned.
 	DeleteAt *time.Time `json:"delete_at,omitempty" gorm:"column:delete_at"`
@@ -108,11 +108,11 @@ type Project struct {
 	GroupMaxMembers int  `json:"group_max_members" gorm:"column:group_max_members"`
 	// SharedWrite is who writes the shared folder ~/dhbw/project: SharedWriteAll (every member) or SharedWriteManagers (material handed out); the managers always do. Empty = all. Kept by the managers.
 	SharedWrite string `json:"shared_write" gorm:"column:shared_write" enums:"all,managers"`
-	// StorageHomeGB is the limit of a member's home in the project's volume (quotas.go), StorageProjectGB that of the shared folder; 0 = home: automatic (AutoHomeGB), shared folder: none. Kept by the managers, at most StorageGB.
+	// StorageHomeGB is the limit of a member's home in the project (quotas.go), StorageProjectGB that of the shared folder; 0 = home: automatic (AutoHomeGB), shared folder: none. Kept by the managers, at most StorageGB.
 	StorageHomeGB    int `json:"storage_home_gb" gorm:"column:storage_home_gb"`
 	StorageProjectGB int `json:"storage_project_gb" gorm:"column:storage_project_gb"`
-	// StorageBackend is where the project's workspace storage lives (fileserver.go): BackendJuiceFS (empty, the volume ws-<slug>) or BackendSMB (the fileserver, one Samba session per server, job and files pod). New projects get Config.StorageBackendDefault; only SetStorageBackend changes it (an admin, after the data was moved), never Update, so a client that does not know the field cannot switch a project away from its data.
-	StorageBackend string `json:"storage_backend,omitempty" gorm:"column:storage_backend" enums:"juicefs,smb"`
+	// StorageBackend is where the project's workspace storage lives (fileserver.go): always BackendSMB (the fileserver, one Samba session per server, job and files pod) since the JuiceFS volumes are gone; kept as a column for the rows that have it. New projects get BackendSMB; Update never changes it.
+	StorageBackend string `json:"storage_backend,omitempty" gorm:"column:storage_backend" enums:"smb"`
 	// DefaultLLMProject is whose LLM tokens the project's workspaces use when the start chooses none (the managers' setting): empty = automatic (the project itself when it has LLM tokens, else the person's first LLM project), NoLLM = without LLM, else the slug of a project with LLM tokens. A person who is no member there starts without LLM, never with another project's tokens.
 	DefaultLLMProject string `json:"default_llm_project,omitempty" gorm:"column:default_llm_project" example:"none"`
 	// NoWorkspaces: the tree gives the project no workspace resources (LLM tokens only, docs/bauplan.md 8.14); it is then not offered for servers.

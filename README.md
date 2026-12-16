@@ -83,11 +83,11 @@ The budget tree calls `POST /v1/hooks/project-changed` with `{"project_id": "p_�
 
 ## Batch jobs and their files (with the GPU part)
 
-Batch jobs run a command in a project's environment on the GPU cluster without a workspace; they exist when the GPU part is on and `GPU_JOB_INIT_IMAGE` is set. `POST /v1/gpu/jobs` checks the job against the project (membership, batch jobs and the GPU class allowed, jobs per person, maximum run time, and the budget: what was used plus what running and waiting jobs reserve plus GPUs × `max_hours` of this one must fit; a refusal is 409 with its reason) and queues it in the project's Kueue queue. The job runs with the person's home in the project's volume and the shared folder; its output also goes to `~/jobs/<name>/output-<attempt>.log`. A preemptible job (the project's batch priority) is evicted for a workspace and starts again from the beginning; `max_hours` counts over all attempts. Before an eviction, its deadline or a cancel the command gets TERM and `DHBW_JOB_GRACE_SECONDS` (`GPU_JOB_GRACE_SECONDS`, default 120, at most 600) to save a checkpoint into `DHBW_JOB_DIR`; `DHBW_JOB_ATTEMPT` counts its starts. The job gets the person's LLM key (`OPENAI_API_KEY`, `OPENAI_BASE_URL` and Claude Code's `ANTHROPIC_*`, as in a workspace) by the rule of their workspaces in the project; `llm_project` chooses another LLM project or none.
+Batch jobs run a command in a project's environment on the GPU cluster without a workspace; they exist when the GPU part is on, `GPU_JOB_INIT_IMAGE` is set and the fileserver is configured (where a job's files are). `POST /v1/gpu/jobs` checks the job against the project (membership, batch jobs and the GPU class allowed, jobs per person, maximum run time, and the budget: what was used plus what running and waiting jobs reserve plus GPUs × `max_hours` of this one must fit; a refusal is 409 with its reason) and queues it in the project's Kueue queue. The job runs with the person's home in the project and the shared folder, mounted from the fileserver through a session of its own (no fileserver, no batch jobs); its output also goes to `~/jobs/<name>/output-<attempt>.log`. A preemptible job (the project's batch priority) is evicted for a workspace and starts again from the beginning; `max_hours` counts over all attempts. Before an eviction, its deadline or a cancel the command gets TERM and `DHBW_JOB_GRACE_SECONDS` (`GPU_JOB_GRACE_SECONDS`, default 120, at most 600) to save a checkpoint into `DHBW_JOB_DIR`; `DHBW_JOB_ATTEMPT` counts its starts. The job gets the person's LLM key (`OPENAI_API_KEY`, `OPENAI_BASE_URL` and Claude Code's `ANTHROPIC_*`, as in a workspace) by the rule of their workspaces in the project; `llm_project` chooses another LLM project or none.
 
 Reading: `GET /v1/gpu/jobs` lists the caller's jobs (paged, newest first, a waiting one with its place in the queue), with `project` all of the project for its managers and admins; a single job is read live from Kubernetes and Kueue. `GET …/{id}/log` is the end of the output, live from the pod while it runs (`lines`, default 200, at most 5000) and afterwards the last 64 KB, kept for 30 days. `DELETE /v1/gpu/jobs/{id}` cancels a waiting or running job (200 with the job; what it used stays booked) and deletes an ended one from the list (204: its row in `gpu_jobs` and, within the day Kubernetes keeps it, the finished Job). `DELETE /v1/gpu/jobs?state=ended[&project=]` deletes all ended jobs the caller sees with the same filter as the list. Deleting does not touch the accounting: the hours are booked per minute into `workspace_usage_daily` (the usage samples job pods like workspaces), and only live jobs reserve anything of a budget; files in `~/jobs/<name>/` stay. A person removed from their project still sees, cancels and deletes their own jobs.
 
-Files, read and written by a short-lived files pod in the GPU cluster (mounting the person's home of the project's volume, read-only except for an upload; the first request may take a few seconds, an unused pod is kept five minutes for the next request and removed by a cleanup every minute):
+Files, read and written by a short-lived files pod in the GPU cluster (mounting the person's home in the project from the fileserver through a session of its own, read-only except for an upload; the first request may take a few seconds, an unused pod is kept five minutes for the next request and removed by a cleanup every minute):
 - `GET /v1/gpu/jobs/{id}/files?path=` lists a folder of the home the job ran in, by default the job's folder `~/jobs/<name>` (output, checkpoints), also after the job has ended. The job's person reads their whole home (with the project's shared folder at `project-shared`) while a member of the project; the project's managers and admins, and the person after leaving it, only the job's folder. Symbolic links are listed, not followed.
 - `GET /v1/gpu/jobs/{id}/files/download?path=` streams one file with the same rights; at most 5 GB and 30 minutes, a symbolic link must point into the readable part.
 - `PUT /v1/gpu/files?project=&path=` writes the body into the caller's own home in the project, or under `project-shared/` into the shared folder (not for the role reader). Missing folders are made, an existing file is replaced once the new one is complete. At most 5 GB and 30 minutes, `Content-Length` required (411 without, 413 above); the only route above the 1 MB body limit of the API.
@@ -115,8 +115,6 @@ For JupyterHub and the workspaces in the GPU cluster, reached only through the W
 | Method and path | Caller |
 |---|---|
 | `GET /gpu/hub/access?user=` (projects, GPUs, LLM projects of a person), `POST /gpu/hub/spawn-check` (may this start happen now), `POST /gpu/hub/workspace-key` (the LLM key of a person's workspaces in a project) | JupyterHub, with `GPU_HUB_TOKEN` |
-| `POST /workspaces/homes`, `POST /workspaces/valkey` (the hourly storage job's report) | the storage CronJob, with `GPU_HUB_TOKEN` |
-| `POST /workspaces/group-dirs` (the group folders found, answered with those of removed groups to delete) | the CronJob workspace-group-dirs, with `GPU_HUB_TOKEN` |
 | `POST/GET /gpu/kernels`, `GET/DELETE /gpu/kernels/{id}` (GPU kernels of "CPU + GPU-Kernel") | the server pod at the request's source address with its own hub token, its own kernels only |
 | `/v1/gpu/jobs…`, `PUT /v1/gpu/files`, `GET /v1/gpu/start-options` (see Batch jobs) | a workspace server pod with its own hub token, as its person, never with platform roles |
 
@@ -169,16 +167,15 @@ The WireGuard handshake is not known to the service; the hub's node-exporter tex
 | `aiaas_workspace_project_end_timestamp_seconds{project}` | end of the last day of an active project with an end ("ending soon" = minus `time()`) |
 | `aiaas_workspace_project_budget_limit{project,unit,window,gpu_class,source}` | project-wide budgets of active projects (per-person budgets are left out); `source` `tree` or `project` |
 | `aiaas_workspace_project_budget_used{…}` | what the project used of it in its current window (calendar days in Europe/Berlin: 24h = today, 7d and 30d including today) |
-| `aiaas_workspace_project_storage_limit_bytes{project}` | size of the project's volume `ws-<slug>` |
-| `aiaas_workspace_project_storage_used_bytes{project}` | used space at the last hourly report |
-| `aiaas_workspace_storage_report_timestamp_seconds{report}` | last report of the hourly storage job, `dirs` or `valkey` |
-| `aiaas_workspace_metadata_memory_bytes{kind}` | Valkey of the JuiceFS metadata: `used`, `peak`, `rss`, `max`, `system` |
+| `aiaas_workspace_project_storage_limit_bytes{project}` | size of the project's storage (its directory `ws-<slug>` on the fileserver) |
+| `aiaas_workspace_project_storage_used_bytes{project}` | used space at the last booking of the fileserver's usage (every 15 minutes) |
+| `aiaas_workspace_storage_report_timestamp_seconds{report}` | last booking of the fileserver's usage, `report="fileserver"` |
 | `aiaas_base_projects{base,family,status}` | active projects per version of a base; `status` `default`, `current` or `deprecated` |
 | `aiaas_base_end_of_life_timestamp_seconds{base}` | end of life of a deprecated version |
 | `aiaas_env_builds{status}` | project images from Git by `building`, `ready`, `failed` (followed every five minutes) |
 | `aiaas_prepull_images{arch}` | images the prepull DaemonSet of an architecture holds; its readiness per node comes from kube-state-metrics (DaemonSet `kernel-image-prepull[-arm64]`) |
 
-Not here: the JuiceFS metadata dump's age (the JuiceFS clients write it to the bucket; the service never sees it), the GPU utilisation (DCGM exporter) and Kueue's queues (Kueue's own metrics).
+Not here: the GPU utilisation (DCGM exporter) and Kueue's queues (Kueue's own metrics).
 
 ### LLM
 
@@ -252,8 +249,7 @@ Never stored: the person's identity — only the HMAC-SHA256 pseudonym under `RE
 | `GPU_WORKSPACE_NAMESPACE`, `GPU_INFERENCE_NAMESPACE` | where the workspace pods run (default `jupyterhub`) and the inference pool (default `inference`) |
 | `GPU_INFERENCE_URL`, `GPU_INFERENCE_API_KEY` | the vLLM replicas of the inference pool, reported as sites; empty URL = off, the key required with it |
 | `GPU_KERNEL_QUEUE`, `GPU_KERNEL_NO_GPU` | Kueue LocalQueue for GPU kernels without GPU, and kernels without a GPU (staging) |
-| `GPU_JOB_INIT_IMAGE` | init image that creates the person's home before a job; empty = no batch jobs |
-| `GPU_JOB_STORAGE_CLASS`, `GPU_JOB_STORAGE_ACCESS` | how a project's volume is made when a job comes before any workspace |
+| `GPU_JOB_INIT_IMAGE` | init image that makes the mount points in the person's home before a job or files pod; empty = no batch jobs |
 | `GPU_JOB_GRACE_SECONDS` | a job's time after TERM to save a checkpoint, default 120 (also for 0), at most 600 |
 | `GPU_FLEET` | GPU administration as JSON (`{"enabled": true, "reserveCPU": …, "reserveMemoryGi": …, "inference": {…}}`); empty = off |
 | `GPU_HUB_BIND`, `GPU_HUB_TOKEN` | hub listener, default `:8091`, and JupyterHub's token for it; empty token = no hub listener |
@@ -261,7 +257,7 @@ Never stored: the person's identity — only the HMAC-SHA256 pseudonym under `RE
 | `WORKSPACE_CREDENTIALS_KEY` | seals the projects' tokens for private repositories and registries (base64, 32 bytes); empty = no credentials |
 | `WORKSPACE_IMAGE_MAX_GB`, `WORKSPACE_IMAGE_HINT_GB` | compressed size above which a project image is refused (admins may save larger ones) and from which it gets a hint |
 | `HARBOR_SCAN_USER`, `HARBOR_SCAN_TOKEN` | robot account that reads Harbor's vulnerability scans of project images; empty = anonymously |
-| `WORKSPACE_GROUP_DIRS_REMOVE` | deleting the folders of removed workspace groups (`POST /workspaces/group-dirs` on the hub listener answers `remove <path>` instead of `would-remove <path>`): default off, the job workspace-group-dirs then only logs what would go |
+| `WORKSPACE_GROUP_DIRS_REMOVE` | deleting the folders of removed workspace groups on the fileserver (the fileserver loop has the agent remove them instead of logging `would-remove <path>`): default off, then it only logs what would go |
 | `NOTIFY_URL`, `NOTIFY_TOKEN` | the notification service of the self-service platform (pdns-bwcloud/notifications, `POST /v1/events`) and this service's token there (`serviceTokens` entry `llm-management-api`); empty URL = nothing is sent |
 | `MANY_FILES_NOTIFY` | directories with many files on the fileserver (`internal/cluster/manyfiles`; the agent finds them every night, see `scan.go`): `log` (default) only logs what would be sent, `on` sends `workspace.many_files` to the person whose home it is (escalated to the project's managers after `MANY_FILES_ESCALATE_HOURS`, default 336; shared and group folders go to the managers at once) and resolves it once the directory is gone or no longer read, `off` does nothing. Only directories with at least `MANY_FILES_MIN_READ` (100) files read in the last 7 days count. The only link is `MANY_FILES_HOMEPAGE` (https://dhbw.cloud) |
 | `IMAGE_CLEANUP_ENABLED`, `IMAGE_CLEANUP_DRY_RUN`, `IMAGE_CLEANUP_MIN_AGE_DAYS`, `IMAGE_CLEANUP_INTERVAL_MINUTES` | deleting the images of environments that are gone from Harbor's `envs`: default on, as a dry run (only logs), artifacts pushed or pulled within 7 days stay, every 60 minutes |

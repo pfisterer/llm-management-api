@@ -1,8 +1,12 @@
 package workspace
 
 import (
+	"context"
+	"fmt"
 	"slices"
+	"strings"
 	"testing"
+	"time"
 )
 
 func TestAutoHomeGB(t *testing.T) {
@@ -29,56 +33,36 @@ func TestAutoHomeGB(t *testing.T) {
 	}
 }
 
-func TestManagedQuotaPath(t *testing.T) {
-	for p, want := range map[string]bool{
-		"ws-t-kurs/homes/a-dhbw-de---1a2b3c4d": true,
-		"ws-t-kurs/groups/0000aaaa":            true,
-		"ws-t-kurs/project-shared":             true,
-		"ws-t-kurs":                            false, // the volume's own quota is the CSI driver's
-		"home-a-dhbw-de---1a2b3c4d":            false,
-		"ws-t-kurs/homes/a/b":                  false,
-		"ws-t-kurs/groups/../homes":            false,
-		"ws-t-kurs/other":                      false,
-		"/ws-t-kurs/project-shared":            false,
+// What the fileserver should hold: the project's size as its limit, the homes of its members and of the people who used it with the project's home limit (none for a manager), the shared folder and the groups with their own limits (0 = none); a project without storage or ended has nothing there.
+func TestFileserverProjects(t *testing.T) {
+	ctx := context.Background()
+	s := service()
+	ended := time.Now().AddDate(0, 0, -3)
+	for _, p := range []Project{
+		{Slug: "t-kurs", StorageGB: 20, StorageProjectGB: 8, Members: []Member{{Token: "group:kurs-leitung", Role: RoleManager}, {Token: "user:a@dhbw.de"}},
+			Groups: []Group{{ID: "0000aaaa", Name: "g1", StorageGB: 3}, {ID: "0000bbbb", Name: "g2"}}},
+		{Slug: "t-ohne"},
+		{Slug: "t-alt", StorageGB: 5, EndsAt: &ended},
 	} {
-		if got := ManagedQuotaPath(p); got != want {
-			t.Errorf("%s: %v", p, got)
+		if err := s.store.Create(ctx, &p); err != nil {
+			t.Fatal(err)
 		}
 	}
-}
-
-func TestQuotaTargetsAndPlan(t *testing.T) {
-	projects := []Project{
-		{Slug: "t-kurs", StorageGB: 20, StorageProjectGB: 8, Members: []Member{{Token: "group:kurs-leitung", Role: RoleManager}},
-			Groups: []Group{{ID: "0000aaaa", Name: "g1", StorageGB: 3}, {ID: "0000bbbb", Name: "g2"}}},
-		{Slug: "t-solo", StorageGB: 10},
-		{Slug: "t-ohne"},
+	tokens := map[string][]string{"a@dhbw.de": {"user:a@dhbw.de"}, "b@dhbw.de": {"user:b@dhbw.de"}, "m@dhbw.de": {"user:m@dhbw.de", "group:kurs-leitung"}}
+	got, err := s.FileserverProjects(ctx, map[string][]string{"t-kurs": {"B@dhbw.de", "m@dhbw.de"}}, func(_ context.Context, email string) Home {
+		dir, _, _ := strings.Cut(email, "@")
+		return Home{Dir: dir, Tokens: tokens[email]}
+	})
+	if err != nil || len(got) != 1 || got[0].Slug != "t-kurs" || got[0].LimitGiB != 20 {
+		t.Fatalf("projects %+v %v", got, err)
 	}
-	homes := map[string][]Home{
-		"t-kurs": {{Dir: "a", Tokens: []string{"user:a@dhbw.de"}}, {Dir: "b", Tokens: []string{"user:b@dhbw.de"}}, {Dir: "m", Tokens: []string{"user:m@dhbw.de", "group:kurs-leitung"}}},
-		"t-solo": {{Dir: "s", Tokens: []string{"user:s@dhbw.de"}}},
+	dirs := []string{}
+	for _, d := range got[0].Dirs {
+		dirs = append(dirs, fmt.Sprintf("%s=%d", d.Path, d.LimitGiB))
 	}
-	got := []string{}
-	for _, q := range QuotaTargets(projects, homes) {
-		got = append(got, q.Path+"="+string(rune('0'+q.GiB)))
-	}
-	// Three homes in 20 GB: 2*20/3 = 13.3 -> 14 GB for the members, none for the manager; t-solo has one home, no limit.
-	want := []string{"ws-t-kurs/groups/0000aaaa=3", "ws-t-kurs/homes/a=>", "ws-t-kurs/homes/b=>", "ws-t-kurs/project-shared=8"}
-	if !slices.Equal(got, want) {
-		t.Fatalf("targets %v, want %v", got, want)
-	}
-	current := []StorageDir{
-		{Dir: "ws-t-kurs", QuotaGiB: 20},                 // the volume: never touched
-		{Dir: "ws-t-kurs/homes/a", QuotaGiB: 14},         // right already
-		{Dir: "ws-t-kurs/homes/b", QuotaGiB: 5},          // different
-		{Dir: "ws-t-kurs/homes/m", QuotaGiB: 14},         // a manager now: goes
-		{Dir: "ws-t-kurs/groups/0000bbbb", QuotaGiB: 2},  // limit removed: goes
-		{Dir: "home-old---1a2b3c4d", QuotaGiB: 10},       // not ours
-		{Dir: "ws-t-solo/project-shared/x", QuotaGiB: 1}, // not a managed path
-	}
-	plan := QuotaPlan(current, QuotaTargets(projects, homes))
-	wantPlan := []string{"set ws-t-kurs/groups/0000aaaa 3", "set ws-t-kurs/homes/b 14", "set ws-t-kurs/project-shared 8", "delete ws-t-kurs/groups/0000bbbb", "delete ws-t-kurs/homes/m"}
-	if !slices.Equal(plan, wantPlan) {
-		t.Errorf("plan %v, want %v", plan, wantPlan)
+	// Three homes in 20 GB: 2*20/3 = 13.3 -> 14 GB for the members, none for the manager.
+	want := []string{"ws-t-kurs/groups/0000aaaa=3", "ws-t-kurs/groups/0000bbbb=0", "ws-t-kurs/homes/a=14", "ws-t-kurs/homes/b=14", "ws-t-kurs/homes/m=0", "ws-t-kurs/project-shared=8"}
+	if !slices.Equal(dirs, want) {
+		t.Fatalf("dirs %v, want %v", dirs, want)
 	}
 }

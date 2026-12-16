@@ -56,7 +56,7 @@ func fileserverHubRoutes(r *gin.Engine, o GPUHubOptions) {
 		case role == "":
 			abortMachine(c, http.StatusForbidden, "forbidden", "Kein Mitglied des Projekts.")
 			return
-		case p.Backend() != workspace.BackendSMB || p.StorageGB <= 0:
+		case p.StorageGB <= 0:
 			abortMachine(c, http.StatusConflict, "conflict", "Das Projekt hat keinen Speicher auf dem Fileserver.")
 			return
 		}

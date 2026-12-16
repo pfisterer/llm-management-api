@@ -23,15 +23,12 @@ import (
 	"gorm.io/gorm/clause"
 )
 
-// Batch jobs (docs/architektur.md "Batch-Jobs"): GPU jobs without a workspace. A job is built like a GPU kernel pod (kernels.go) without its server: the project's environment, the person's home and the shared folder from the project's volume, in the project's queue job-<slug>--<class>, which borrows the class's GPUs up to the project's (fleet.go). Kueue admits it, evicts a preemptible one for a workspace and admits it again (it starts from the beginning); Kubernetes deletes the finished Job after a day. What stays is the row in gpu_jobs: state, exit code, times, evictions, GPU hours and the end of its output.
+// Batch jobs (docs/architektur.md "Batch-Jobs"): GPU jobs without a workspace. A job is built like a GPU kernel pod (kernels.go) without its server: the project's environment, the person's home and the areas from the fileserver (a session of the job's own, fileserver.go), in the project's queue job-<slug>--<class>, which borrows the class's GPUs up to the project's (fleet.go). Kueue admits it, evicts a preemptible one for a workspace and admits it again (it starts from the beginning); Kubernetes deletes the finished Job after a day. What stays is the row in gpu_jobs: state, exit code, times, evictions, GPU hours and the end of its output.
 
 // JobConfig is how batch jobs are built.
 type JobConfig struct {
-	// InitImage creates the person's home in the project's volume before the job (the hub's init image, a base pinned by digest). Empty = no batch jobs.
+	// InitImage makes the mount points of the areas in the person's home on the fileserver before the job (the hub's init image, a base pinned by digest). Empty = no batch jobs.
 	InitImage string
-	// StorageClass and StorageAccess are how the project's volume ws-<slug> is made when a job comes before any workspace with storage, as the hub makes it (juicefs-projects and ReadWriteMany; local-path and ReadWriteOnce without JuiceFS).
-	StorageClass  string
-	StorageAccess string
 	// GraceSeconds is how long a job has after TERM (eviction, its deadline, cancel) to save a checkpoint before Kubernetes kills it: the pod's terminationGracePeriodSeconds. 0 = DefaultJobGraceSeconds; at most MaxJobGraceSeconds. The GPU stays the pod's until it has ended, so this is also how long a workspace that evicts the job may wait for it.
 	GraceSeconds int
 }
@@ -169,16 +166,14 @@ type JobSpec struct {
 	GPUs       int
 	MaxHours   float64
 	Guaranteed bool
-	// The project's environment, as the hub starts it (HubProject): image, architectures, pull secret; the project's volume ws-<slug> and the person's areas in it below ~/dhbw (workspace.AreasFor: the shared folder, their groups).
+	// The project's environment, as the hub starts it (HubProject): image, architectures, pull secret; the person's areas on the fileserver below ~/dhbw (workspace.AreasFor: the shared folder, their groups).
 	Image      string
 	Archs      []string
 	PullSecret string
 	Areas      []workspace.Area
 	ScratchGB  int
-	StorageGB  int // the project's volume ws-<slug>, made or grown to this size before the job
-	// Backend is where the project's files are (workspace.Project.Backend): on the fileserver the job gets a session of its own (fileserver.go), ended when it is no longer live, instead of the volume ws-<slug>.
-	Backend string
-	// claims are the session's volumes (SubmitJob), empty on JuiceFS.
+	StorageGB  int // the project's workspace storage; 0 = none, and then no job
+	// claims are the volumes of the job's own session on the fileserver (SubmitJob, fileserver.go), ended when the job is no longer live.
 	claims []FSClaim
 	// LLMKey is the person's LLM key for the job (keys.WorkspaceKey, as their workspaces in the project get it), drawn from LLMProject; it goes into a Secret <id>-llm owned by the Job, never into the Job itself or the job's row. LLMBaseURL is the LLM API as people reach it. Empty = no key.
 	LLMKey     string
@@ -441,9 +436,9 @@ func (s *Service) LockProjectJobs(ctx context.Context, project string, fn func(c
 // SetJobStore turns batch jobs on (with JobConfig.InitImage).
 func (s *Service) SetJobStore(st JobStore) { s.jobs = st }
 
-// JobsEnabled says whether the service runs batch jobs.
+// JobsEnabled says whether the service runs batch jobs: with a job store, the init image and the fileserver, where a job's files are.
 func (s *Service) JobsEnabled() bool {
-	return s.jobs != nil && s.k8s != nil && s.cfg.Jobs.InitImage != ""
+	return s.jobs != nil && s.k8s != nil && s.cfg.Jobs.InitImage != "" && s.fs != nil
 }
 
 // JobRefused is a job the request does not allow; Reason is shown to the person, in German or English.
@@ -514,16 +509,8 @@ func (s *Service) SubmitJob(ctx context.Context, sp JobSpec) (Job, error) {
 	if sp.GPUs != 1 {
 		return Job{}, &JobRefused{msg.T("Ein Job hat genau eine GPU.", "A job has exactly one GPU.")}
 	}
-	smb := sp.Backend == workspace.BackendSMB
-	switch {
-	case smb && sp.StorageGB <= 0:
+	if sp.StorageGB <= 0 {
 		return Job{}, errNoJobStorage
-	case smb && s.fs == nil:
-		return Job{}, errors.New("project on the fileserver, but no fileserver")
-	case !smb:
-		if err := s.ensureProjectVolume(ctx, sp.Project, sp.StorageGB); err != nil {
-			return Job{}, fmt.Errorf("project volume: %w", err)
-		}
 	}
 	id := make([]byte, 5)
 	_, _ = rand.Read(id)
@@ -566,20 +553,16 @@ func (s *Service) SubmitJob(ctx context.Context, sp JobSpec) (Job, error) {
 		end := time.Now().UTC()
 		r.State, r.Reason, r.Ended = JobFailed, "CreateFailed", &end
 		_ = s.jobs.SaveJob(ctx, r)
-		if smb {
-			if e := s.EndFSSession(context.WithoutCancel(ctx), FSJob, r.ID); e != nil {
-				s.log.Warnw("session of a failed job not ended, the sweep ends it", "job", r.ID, "error", e)
-			}
+		if e := s.EndFSSession(context.WithoutCancel(ctx), FSJob, r.ID); e != nil {
+			s.log.Warnw("session of a failed job not ended, the sweep ends it", "job", r.ID, "error", e)
 		}
 		return Job{}, err
 	}
-	if smb {
-		claims, err := s.StartFSSession(ctx, FSJob, r.ID, r.Project, r.Person, FSAreas(r.Project, r.Person, sp.Areas, false))
-		if err != nil {
-			return failed(fmt.Errorf("storage session: %w", err))
-		}
-		sp.claims = claims
+	claims, err := s.StartFSSession(ctx, FSJob, r.ID, r.Project, r.Person, FSAreas(r.Project, r.Person, sp.Areas, false))
+	if err != nil {
+		return failed(fmt.Errorf("storage session: %w", err))
 	}
+	sp.claims = claims
 	if err := s.k8s.do(ctx, http.MethodPost, "/apis/batch/v1/namespaces/"+s.workspaceNamespace()+"/jobs", s.jobObject(r, sp), &created); err != nil {
 		return failed(err)
 	}
@@ -596,49 +579,11 @@ func (s *Service) SubmitJob(ctx context.Context, sp JobSpec) (Job, error) {
 
 var errNoJobStorage = &JobRefused{msg.T("Das Projekt hat keinen Workspace-Speicher; Jobs brauchen ihn für Daten und Ausgabe.", "The project has no workspace storage; jobs need it for data and output.")}
 
-// ensureProjectVolume makes the project's volume ws-<slug> or grows it to gb, as the hub does before a start (10-dhbw-storage): a job may come before any workspace of the project, and a volume never shrinks.
-func (s *Service) ensureProjectVolume(ctx context.Context, project string, gb int) error {
-	if gb <= 0 {
-		return errNoJobStorage
-	}
-	path := "/api/v1/namespaces/" + s.workspaceNamespace() + "/persistentvolumeclaims"
-	size := fmt.Sprintf("%dGi", gb)
-	var pvc map[string]any
-	err := s.k8s.do(ctx, http.MethodGet, path+"/ws-"+project, nil, &pvc)
-	if errors.Is(err, ErrNotFound) {
-		class, access := s.cfg.Jobs.StorageClass, s.cfg.Jobs.StorageAccess
-		if class == "" {
-			class = "juicefs-projects"
-		}
-		if access == "" {
-			access = "ReadWriteMany"
-		}
-		s.log.Infow("project volume created for a job", "project", project, "size", size)
-		err = s.k8s.do(ctx, http.MethodPost, path, map[string]any{
-			"apiVersion": "v1", "kind": "PersistentVolumeClaim",
-			"metadata": map[string]any{"name": "ws-" + project, "labels": map[string]any{"dhbw.cloud/workspace-storage": "true", "dhbw.cloud/project": project}},
-			"spec":     map[string]any{"accessModes": []any{access}, "storageClassName": class, "resources": map[string]any{"requests": map[string]any{"storage": size}}},
-		}, nil)
-		if errors.Is(err, errAlreadyExists) {
-			return nil
-		}
-		return err
-	}
-	if err != nil {
-		return err
-	}
-	if parseGiB(str(obj(obj(obj(pvc, "spec"), "resources"), "requests"), "storage")) < float64(gb) {
-		s.log.Infow("project volume grown for a job", "project", project, "size", size)
-		return s.k8s.do(ctx, http.MethodPatch, path+"/ws-"+project, map[string]any{"spec": map[string]any{"resources": map[string]any{"requests": map[string]any{"storage": size}}}}, nil)
-	}
-	return nil
-}
-
 // jobScript runs the job's command in the working directory, its output also into ~/jobs/<name>/output-<n>.log (one file per start, numbered in the folder), and ends with the command's exit code. bash where the image has it, else sh; only POSIX sh is assumed, no tini (the projects' own images need not have it).
 //
 // Signals: the shell is PID 1, which the kernel spares every signal it has no handler for, and a pipeline would hide the command from it. So the command runs in the background in its own process group (setsid where the image has it) with its output through a FIFO into tee; the trap passes TERM and INT on to the whole group (a script's children too), the shell waits until the command has really ended (a trapped signal ends the first wait early) and tee, which ignores the signals, writes the last lines. Kubernetes sends TERM when Kueue evicts the job, at its deadline and when it is cancelled, and kills after terminationGracePeriodSeconds (jobGraceSeconds): the time the command has to save a checkpoint. A command that ends with 0 after the signal leaves with 143: the pod of an evicted job must not count as the job's success.
 //
-// DHBW_JOB_ATTEMPT is how often this job (its id, not its name, which another job may reuse) has started, counted in ~/jobs/<name>/.attempt-<id> on the project's volume, which outlives the pods: 1 at the first start, one more after each eviction. The service cannot hand it in: the pod's environment is fixed when the Job is created, the pod has no token to read its Workload, and Kueue's eviction count also counts evictions before the pod ever ran.
+// DHBW_JOB_ATTEMPT is how often this job (its id, not its name, which another job may reuse) has started, counted in ~/jobs/<name>/.attempt-<id> in the person's home on the fileserver, which outlives the pods: 1 at the first start, one more after each eviction. The service cannot hand it in: the pod's environment is fixed when the Job is created, the pod has no token to read its Workload, and Kueue's eviction count also counts evictions before the pod ever ran.
 const jobScript = `p= stop=
 fwd() { stop=1; [ -n "$p" ] && { kill -TERM -"$p" 2>/dev/null || kill -TERM "$p" 2>/dev/null; }; }
 trap fwd TERM INT
@@ -763,7 +708,6 @@ func (s *Service) jobObject(r JobRecord, sp JobSpec) map[string]any {
 		// papermill expands no variables: the paths are given absolute.
 		command = strings.ReplaceAll(command, "'$HOME/", "'/home/jovyan/")
 	}
-	user := HubUserSlug(r.Person)
 	labels := map[string]any{"app": jobApp, "component": "job", "dhbw.cloud/profile": "job", "dhbw.cloud/project": r.Project, labelClass: r.GPUClass,
 		jobLabelUser: hubLabel(r.Person), "dhbw.cloud/job-id": r.ID}
 	requests, limits := sp.requests, sp.limits
@@ -775,7 +719,6 @@ func (s *Service) jobObject(r JobRecord, sp JobSpec) map[string]any {
 		"automountServiceAccountToken":  false,
 		"enableServiceLinks":            false,
 		"securityContext":               map[string]any{"runAsUser": 1000, "runAsGroup": 100, "fsGroup": 100},
-		"volumes":                       []any{map[string]any{"name": "home", "persistentVolumeClaim": map[string]any{"claimName": "ws-" + r.Project}}, shm},
 	}
 	if !s.cfg.Kernels.NoGPU {
 		requests["nvidia.com/gpu"], limits["nvidia.com/gpu"] = fmt.Sprint(r.GPUs), fmt.Sprint(r.GPUs)
@@ -788,19 +731,14 @@ func (s *Service) jobObject(r JobRecord, sp JobSpec) map[string]any {
 		spec["imagePullSecrets"] = []any{map[string]any{"name": sp.PullSecret}}
 	}
 	sec := map[string]any{"allowPrivilegeEscalation": false, "capabilities": map[string]any{"drop": []any{"ALL"}}}
-	home := "homes/" + user
-	// As the hub's init container dhbw-dirs: the home, the areas and their mount points, created as the person in the init image, which alone sees the whole volume.
+	// The session's volumes on the fileserver (fileserver.go): the home at ~ and the areas below it; as the hub's init container dhbw-dirs, the areas' mount points are made as the person in the init image.
 	initSec := map[string]any{"runAsUser": 1000, "runAsGroup": 100, "allowPrivilegeEscalation": false, "capabilities": map[string]any{"drop": []any{"ALL"}}}
-	spec["initContainers"] = []any{areaDirsInit(s.cfg.Jobs.InitImage, home, sp.Areas, initSec)}
-	withEgressGuard(spec, egressGuardInit(s.cfg.Jobs.InitImage, s.cfg.EgressGuard, map[string]any{"runAsUser": 1000, "runAsGroup": 100, "allowPrivilegeEscalation": false, "capabilities": map[string]any{"drop": []any{"ALL"}}}))
-	mounts := append([]any{map[string]any{"name": "home", "mountPath": HomeDir, "subPath": home}}, areaMounts(HomeDir, sp.Areas, false)...)
+	vols, mounts := fsPodVolumes(sp.claims, HomeDir, false)
+	spec["volumes"] = append(vols, shm)
 	if len(sp.claims) > 0 {
-		// On the fileserver: the session's volumes instead of the project's (fileserver.go).
-		vols, ms := fsPodVolumes(sp.claims, HomeDir, false)
-		spec["volumes"] = append(vols, shm)
 		spec["initContainers"] = []any{fsDirsInit(s.cfg.Jobs.InitImage, sp.claims, initSec)}
-		mounts = ms
 	}
+	withEgressGuard(spec, egressGuardInit(s.cfg.Jobs.InitImage, s.cfg.EgressGuard, map[string]any{"runAsUser": 1000, "runAsGroup": 100, "allowPrivilegeEscalation": false, "capabilities": map[string]any{"drop": []any{"ALL"}}}))
 	spec["containers"] = []any{map[string]any{
 		"name":    "job",
 		"image":   r.Image,
@@ -855,7 +793,7 @@ func (s *Service) jobObject(r JobRecord, sp JobSpec) map[string]any {
 	}
 }
 
-// HubUserSlug is KubeSpawner's safe slug of a hub user name (slug_scheme "safe", 48 characters, as in {username}): the person's folder homes/<slug> in the project's volume. A name that is no valid object name, as every e-mail address, becomes its safe part, "---" and the start of its SHA-256.
+// HubUserSlug is KubeSpawner's safe slug of a hub user name (slug_scheme "safe", 48 characters, as in {username}): the person's folder homes/<slug> in the project's directory on the fileserver. A name that is no valid object name, as every e-mail address, becomes its safe part, "---" and the start of its SHA-256.
 func HubUserSlug(name string) string {
 	const maxLen = 48
 	if !strings.Contains(name, "--") && validObjectName(name) && len(name) <= maxLen {

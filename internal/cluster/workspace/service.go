@@ -35,8 +35,6 @@ type Config struct {
 	ScratchMaxGB     int `json:"scratchMaxGB"`
 	// ReleaseDefaults are the release times per kind where no budget (and no project) sets any (kindDefaults in release.go): what an empty field in the budget's maximums or the project's times stands for. Every time set.
 	ReleaseDefaults Release `json:"releaseDefaults"`
-	// StorageBackendDefault is the storage of new projects (Project.StorageBackend): empty or BackendJuiceFS, or BackendSMB.
-	StorageBackendDefault string `json:"storageBackendDefault"`
 }
 
 // GPUClass is a combination of pool and tier of the GPU administration (docs/bauplan.md 10.13): what the tree grants (ws-gpus-<id>, ws-gpu-hours-<id>) and what a start chooses.

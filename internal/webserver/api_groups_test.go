@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/pfisterer/llm-management-api/internal/cluster/fileserver"
 	"github.com/pfisterer/llm-management-api/internal/cluster/gpu"
 	"github.com/pfisterer/llm-management-api/internal/cluster/usage"
 	"github.com/pfisterer/llm-management-api/internal/cluster/workspace"
@@ -89,13 +90,13 @@ func TestProjectGroups(t *testing.T) {
 		}
 	}
 	// A job mounts the person's areas: the member's group, never at another member's job.
-	g1 := "groups/" + saved.Groups[0].ID
-	memberJob := e.kube.jobObject(e.submit(t, jzMember, SubmitJobRequest{Project: "t-kurs", Command: "x"}))
-	otherJob := e.kube.jobObject(e.submit(t, jzOther, SubmitJobRequest{Project: "t-kurs", Command: "x"}))
-	if !strings.Contains(memberJob, `{"mountPath":"/home/jovyan/dhbw/groups/gruppe-1","name":"home","subPath":"`+g1+`"}`) {
-		t.Errorf("member's job lacks the group: %s", memberJob)
+	g1 := fileserver.GroupDir("t-kurs", saved.Groups[0].ID)
+	memberID := e.submit(t, jzMember, SubmitJobRequest{Project: "t-kurs", Command: "x"})
+	otherID := e.submit(t, jzOther, SubmitJobRequest{Project: "t-kurs", Command: "x"})
+	if found, ro := e.kube.jobMounts(memberID, gpu.HomeDir+"/dhbw/groups/gruppe-1", g1); !found || ro {
+		t.Errorf("member's job lacks the group: %s", e.kube.jobObject(memberID))
 	}
-	if strings.Contains(otherJob, g1) {
+	if otherJob := e.kube.jobObject(otherID); strings.Contains(otherJob, "dhbw/groups/gruppe-1") {
 		t.Errorf("another member's job mounts the group: %s", otherJob)
 	}
 	upload := func(path, email string) (int, string) {

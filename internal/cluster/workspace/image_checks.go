@@ -22,7 +22,7 @@ const (
 // NotebookUID is the user every workspace runs as (jovyan of the Docker stacks, runAsUser of the hub).
 const NotebookUID = 1000
 
-// NotebookHome is the home of that user, the only place that survives the end of a server (the project's volume).
+// NotebookHome is the home of that user, the only place that survives the end of a server (the project's storage on the fileserver).
 const NotebookHome = "/home/jovyan"
 
 // ImageScan is Harbor's vulnerability scan of an image: Status as Harbor names it (Success, Running, Pending, Error, …), the number of vulnerabilities with a fix by severity (the scanner ignores unfixed ones), when it ended and the artifact's page in Harbor.

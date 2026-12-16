@@ -81,56 +81,19 @@ func TestReportSpansDaysAndHome(t *testing.T) {
 	}
 }
 
+// The projects' directories on the fileserver are booked to their projects as a whole, once a day with the larger value.
 func TestHomes(t *testing.T) {
-	list := `+--------------------------------------------+--------+---------+------+--------+-------+-------+
-|                    Path                    |  Size  |   Used  | Use% | Inodes | IUsed | IUse% |
-+--------------------------------------------+--------+---------+------+--------+-------+-------+
-| /home-dennis-pfisterer-dhbw-de---c771a8ee  | 10 GiB | 1.5 GiB |  15% |      0 |   812 |    0% |
-| /home-someone-dhbw-de---00000000           | 10 GiB | 512 MiB |   5% |      0 |    12 |    0% |
-| /shared                                    | 50 GiB |  0 B    |   0% |      0 |     1 |    0% |
-+--------------------------------------------+--------+---------+------+--------+-------+-------+`
-	used, err := ParseQuotaList(list)
-	if err != nil || len(used) != 3 || !near(used["home-dennis-pfisterer-dhbw-de---c771a8ee"], 1.5) || !near(used["home-someone-dhbw-de---00000000"], 0.5) {
-		t.Fatalf("parsed: %v %v", used, err)
-	}
-	// As juicefs 1.4.1 prints it (header Path/ID, "unchanged" for inodes).
-	real := `+-------------------------------------------+--------+---------+------+-----------+-------+-------+
-|                  Path/ID                  |  Size  |   Used  | Use% |   Inodes  | IUsed | IUse% |
-+-------------------------------------------+--------+---------+------+-----------+-------+-------+
-| /home-dennis-pfisterer-dhbw-de---c771a8ee | 10 GiB | 4.7 MiB |   0% | unchanged |   231 |       |
-+-------------------------------------------+--------+---------+------+-----------+-------+-------+`
-	if u, err := ParseQuotaList(real); err != nil || !near(u["home-dennis-pfisterer-dhbw-de---c771a8ee"], 4.7/1024) {
-		t.Fatalf("juicefs 1.4 output: %v %v", u, err)
-	}
-	// A project's volume is booked to its project as a whole.
-	if rows, err := HomeRows(context.Background(), NewMemoryStore(), map[string]float64{"ws-t-abc": 2}, func(context.Context, string) string { return "x" }, time.Now()); err != nil || len(rows) != 1 || rows[0].Project != "t-abc" || rows[0].Person != ProjectStorage || rows[0].HomeGB != 2 {
-		t.Fatalf("project volume: %+v %v", rows, err)
-	}
-	if _, err := ParseQuotaList("no table"); err == nil {
-		t.Fatal("expected an error without a table")
-	}
 	st := NewMemoryStore()
 	ctx := context.Background()
 	now := time.Date(2026, 10, 11, 3, 0, 0, 0, time.UTC)
-	_ = st.Add(ctx, []Row{{Day: Day(now), Project: "group:kurs", Person: "dennis.pfisterer@dhbw.de", Profile: "cpu", ServerHours: 1}})
-	rows, err := HomeRows(ctx, st, used, func(context.Context, string) string { return "group:kurs" }, now)
-	if err != nil || len(rows) != 2 {
-		t.Fatalf("rows: %+v %v", rows, err)
-	}
-	by := map[string]Row{}
-	for _, r := range rows {
-		by[r.Person] = r
-	}
-	if r := by["dennis.pfisterer@dhbw.de"]; r.Profile != "home" || r.Project != "group:kurs" || !near(r.HomeGB, 1.5) {
-		t.Fatalf("matched by hash: %+v", r)
-	}
-	if r := by["unbekannt: home-someone-dhbw-de---00000000"]; !near(r.HomeGB, 0.5) || r.Project != "" {
-		t.Fatalf("unknown home still booked: %+v", by)
+	rows := HomeRows(map[string]float64{"ws-t-abc": 1.5, "ws-t-abc/homes/a": 1, "ws-": 1, "home-x---00000000": 1}, now)
+	if len(rows) != 1 || rows[0].Project != "t-abc" || rows[0].Person != ProjectStorage || rows[0].Profile != "home" || !near(rows[0].HomeGB, 1.5) {
+		t.Fatalf("rows: %+v", rows)
 	}
 	// Twice a day: the larger value stays, it is not added up.
 	_ = st.Add(ctx, rows)
 	_ = st.Add(ctx, rows)
-	rep, _ := BuildReport(ctx, st, now, now, func(r Row) bool { return r.Profile == "home" && r.Person == "dennis.pfisterer@dhbw.de" })
+	rep, _ := BuildReport(ctx, st, now, now, func(r Row) bool { return r.Profile == "home" && r.Person == ProjectStorage })
 	if !near(rep.Total.HomeGBDays, 1.5) {
 		t.Fatalf("home GB-days: %+v", rep.Total)
 	}

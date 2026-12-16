@@ -334,7 +334,7 @@ func (s *Service) kernelPod(o *KernelOwner, r KernelRequest, deadline time.Durat
 			env = append(env, e)
 		}
 	}
-	// The home as the server mounts it: the person's directory in the project's volume and the shared folder, each with the server's readOnly; on the fileserver the session's volumes fs-<n> (the server's session, which lives as long as the server and its kernels).
+	// The home as the server mounts it: the volumes of the server's session on the fileserver, "home" (its first claim) and the areas fs-<n>, each with the server's readOnly (the session lives as long as the server and its kernels); a subPath is kept should a mount carry one.
 	shared := func(name string) bool { return name == "home" || strings.HasPrefix(name, "fs-") }
 	var mounts []any
 	for _, m := range list(o.container, "volumeMounts") {

@@ -1,6 +1,6 @@
 // Package fileserver is the contract between llm-management-api and the fileserver agent on the Samba VM (aiaas-deployment, docs/plan-fileserver-smb.md): the desired state the service pushes, the names both sides derive from it, and the service's client. The agent itself is in ./agent, its program in cmd/fileserver-agent.
 //
-// Layout on the fileserver's data volume (/srv/data), the same as on JuiceFS so a project moves with rsync:
+// Layout on the fileserver's data volume (/srv/data), the same as it was on JuiceFS (projects moved there with rsync):
 //
 //	ws-<slug>/homes/<person>    home of a person in the project
 //	ws-<slug>/project-shared    the project's shared folder

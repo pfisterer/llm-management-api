@@ -24,12 +24,12 @@ func TestBefundJobSubmitRace(t *testing.T) {
 	if err := e.store.Create(ctx, p); err != nil {
 		t.Fatal(err)
 	}
-	// Hold every request at the project volume (after CheckJob, before the job is saved) until all three are there, at most a second (the lock lets only one through at a time).
+	// Hold every request at the project's job queue (after CheckJob, before the job is saved) until all three are there, at most a second (the lock lets only one through at a time).
 	const n = 3
 	var mu sync.Mutex
 	arrived := 0
 	all := make(chan struct{})
-	e.kube.onPVC = func() {
+	e.kube.onQueue = func() {
 		mu.Lock()
 		arrived++
 		if arrived == n {
