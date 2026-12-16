@@ -203,3 +203,34 @@ func TestPrivateBuildPullSecret(t *testing.T) {
 		t.Errorf("finished private image: %v", err)
 	}
 }
+
+// A change of the key: tokens sealed with the previous key are sealed again with the new one, once; tokens no key opens are counted and left.
+func TestResealCredentials(t *testing.T) {
+	ctx := context.Background()
+	s, store, _ := credService(t)
+	mgr := []Member{{Token: "user:a@dhbw.de", Role: RoleManager}}
+	if _, err := s.create(ctx, Project{Slug: "kurs", Profiles: []string{"cpu"}, Members: mgr}, "admin"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SetCredential(ctx, "kurs", "gitlab.dhbw.de", "deploy", "geheim", "a@dhbw.de"); err != nil {
+		t.Fatal(err)
+	}
+	_ = store.Put(ctx, Credential{Project: "kurs", Host: "ghcr.io", Username: "x", Sealed: bytes.Repeat([]byte{1}, 40)})
+	newKey := bytes.Repeat([]byte{9}, 32)
+	if err := s.SetCredentials(store, newKey, func(context.Context, map[string]ProjectSecrets, []string) error { return nil }); err != nil {
+		t.Fatal(err)
+	}
+	if s.CredentialFor(ctx, "kurs", "gitlab.dhbw.de") != nil {
+		t.Fatal("new key opens the old token")
+	}
+	n, bad, err := s.ResealCredentials(ctx, bytes.Repeat([]byte{7}, 32))
+	if err != nil || n != 1 || bad != 1 {
+		t.Fatalf("reseal = %d, %d, %v", n, bad, err)
+	}
+	if b := s.CredentialFor(ctx, "kurs", "gitlab.dhbw.de"); b == nil || b.Token != "geheim" || b.Username != "deploy" {
+		t.Fatalf("after reseal: %+v", b)
+	}
+	if n, bad, err := s.ResealCredentials(ctx, bytes.Repeat([]byte{7}, 32)); err != nil || n != 0 || bad != 1 {
+		t.Fatalf("second reseal = %d, %d, %v", n, bad, err)
+	}
+}

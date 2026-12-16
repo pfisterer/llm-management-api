@@ -95,6 +95,8 @@ type Config struct {
 	WorkspacesJSON string
 	// WorkspaceCredentialsKey seals the projects' tokens for private repositories and registries (base64, 32 bytes); empty = no credentials.
 	WorkspaceCredentialsKey string
+	// WorkspaceCredentialsKeyPrevious is the key before a change (base64, 32 bytes): at the start everything only it opens (the projects' tokens, the sessions' passwords) is sealed again with WorkspaceCredentialsKey; empty = no change. Remove it once the new version has run.
+	WorkspaceCredentialsKeyPrevious string
 	// WorkspaceImageMaxGB is the size (compressed, GB) above which a project image is refused when saved (admins may save larger ones); WorkspaceImageHintGB the size from which it gets a hint.
 	WorkspaceImageMaxGB  float64
 	WorkspaceImageHintGB float64
@@ -242,6 +244,7 @@ func LoadConfig() (Config, error) {
 	cfg.GPUHubBind = envconf.String("GPU_HUB_BIND", ":8091")
 	cfg.WorkspacesJSON = envconf.String("WORKSPACES", "")
 	cfg.WorkspaceCredentialsKey = envconf.String("WORKSPACE_CREDENTIALS_KEY", "")
+	cfg.WorkspaceCredentialsKeyPrevious = envconf.String("WORKSPACE_CREDENTIALS_KEY_PREVIOUS", "")
 	cfg.HarborScanUser = envconf.String("HARBOR_SCAN_USER", "")
 	cfg.HarborScanToken = envconf.String("HARBOR_SCAN_TOKEN", "")
 	cfg.ImageCleanup = gpu.ImageCleanupConfig{

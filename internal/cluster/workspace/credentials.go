@@ -234,6 +234,51 @@ func (s *Service) open(c Credential) (string, error) {
 	return string(plain), err
 }
 
+// ResealCredentials is the change of the key (WORKSPACE_CREDENTIALS_KEY_PREVIOUS): every token that the current key does not open but the previous one does is sealed again with the current key; tokens the current key opens stay as they are, so a second run changes nothing. Returns how many were sealed again and how many neither key opens (those stay and are skipped as before).
+func (s *Service) ResealCredentials(ctx context.Context, previous []byte) (resealed, unreadable int, err error) {
+	if s.creds == nil {
+		return 0, 0, nil
+	}
+	block, err := aes.NewCipher(previous)
+	if err != nil {
+		return 0, 0, fmt.Errorf("previous credentials key: %w", err)
+	}
+	old, err := cipher.NewGCM(block)
+	if err != nil {
+		return 0, 0, err
+	}
+	all, err := s.creds.All(ctx)
+	if err != nil {
+		return 0, 0, err
+	}
+	for _, c := range all {
+		if _, err := s.open(c); err == nil {
+			continue
+		}
+		n := old.NonceSize()
+		if len(c.Sealed) < n {
+			unreadable++
+			continue
+		}
+		aad := []byte(c.Project + "\x00" + c.Host)
+		plain, err := old.Open(nil, c.Sealed[:n], c.Sealed[n:], aad)
+		if err != nil {
+			unreadable++
+			continue
+		}
+		nonce := make([]byte, s.aead.NonceSize())
+		if _, err := io.ReadFull(rand.Reader, nonce); err != nil {
+			return resealed, unreadable, err
+		}
+		c.Sealed = s.aead.Seal(nonce, nonce, plain, aad)
+		if err := s.creds.Put(ctx, c); err != nil {
+			return resealed, unreadable, err
+		}
+		resealed++
+	}
+	return resealed, unreadable, nil
+}
+
 // hostOfGit is the host of a Git address.
 func hostOfGit(gitURL string) string {
 	u, err := url.Parse(strings.TrimSpace(gitURL))

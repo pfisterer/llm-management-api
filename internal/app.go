@@ -359,6 +359,25 @@ func run(cfg Config, log *zap.SugaredLogger) error {
 				}
 				log.Infow("fileserver enabled", "url", cfg.FileserverURL, "address", cfg.FileserverAddress)
 			}
+			// Change of the key: seal again what only the previous key opens, before anything reads it.
+			if cfg.WorkspaceCredentialsKeyPrevious != "" {
+				prev, err := base64.StdEncoding.DecodeString(cfg.WorkspaceCredentialsKeyPrevious)
+				if err != nil || len(prev) != 32 {
+					return fmt.Errorf("WORKSPACE_CREDENTIALS_KEY_PREVIOUS: not 32 bytes in base64")
+				}
+				ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+				n, bad, err := wsSvc.ResealCredentials(ctx, prev)
+				if err != nil {
+					cancel()
+					return fmt.Errorf("WORKSPACE_CREDENTIALS_KEY_PREVIOUS: credentials: %w", err)
+				}
+				m, badS, err := gpuSvc.ResealFSSessions(ctx, fileserverKey(prev))
+				cancel()
+				if err != nil {
+					return fmt.Errorf("WORKSPACE_CREDENTIALS_KEY_PREVIOUS: sessions: %w", err)
+				}
+				log.Infow("credentials key changed: sealed again", "credentials", n, "credentials_unreadable", bad, "sessions", m, "sessions_unreadable", badS)
+			}
 			// Builds from private repositories: cloned with the project's access, into the private Harbor project, pulled with its robot through the project's pull secret.
 			gpuSvc.SetGitAuth(wsSvc.CredentialFor)
 			if cfg.GPU.PrivateBuilds() {

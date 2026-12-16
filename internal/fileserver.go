@@ -34,9 +34,14 @@ func setupFileserver(cfg Config, credentialsKey []byte, gpuSvc *gpu.Service, st 
 	if err != nil {
 		return err
 	}
+	return gpuSvc.SetFileserver(gpu.FileserverConfig{Address: cfg.FileserverAddress, Key: fileserverKey(credentialsKey)}, client, st)
+}
+
+// fileserverKey is the key that seals the sessions' passwords, derived from the credentials key.
+func fileserverKey(credentialsKey []byte) []byte {
 	mac := hmac.New(sha256.New, credentialsKey)
 	mac.Write([]byte("fileserver-sessions"))
-	return gpuSvc.SetFileserver(gpu.FileserverConfig{Address: cfg.FileserverAddress, Key: mac.Sum(nil)}, client, st)
+	return mac.Sum(nil)
 }
 
 // fileserverLoop is the minute of the fileserver: the sessions whose owner is gone end, the agent gets the whole state (directories with their limits, sessions), and every fileserverBookEvery its answer is booked: the projects' sizes in the usage books and the storage view, the group folders of removed groups and the data of projects gone for StorageGrace are removed.

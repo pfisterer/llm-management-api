@@ -263,3 +263,35 @@ func TestFSJobAndKernelVolumes(t *testing.T) {
 		t.Errorf("kernel: %s", kraw)
 	}
 }
+
+// A change of the key: the sessions' passwords sealed with the previous key are sealed again with the new one, so the push keeps carrying them.
+func TestResealFSSessions(t *testing.T) {
+	s, _, a, st := fsTestService(t)
+	ctx := context.Background()
+	if _, err := s.StartFSSession(ctx, FSServer, "jupyter-a", "ml", "a@dhbw.de", FSAreas("ml", "a@dhbw.de", nil, false)); err != nil {
+		t.Fatal(err)
+	}
+	before, _ := s.FSSessionsState(ctx)
+	if len(before) != 1 {
+		t.Fatalf("state before = %+v", before)
+	}
+	newKey := make([]byte, 32)
+	newKey[0] = 1
+	if err := s.SetFileserver(FileserverConfig{Address: "10.0.0.9", Key: newKey}, a, st); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := s.FSSessionsState(ctx); len(got) != 0 {
+		t.Fatalf("new key opens the old password: %+v", got)
+	}
+	n, bad, err := s.ResealFSSessions(ctx, make([]byte, 32))
+	if err != nil || n != 1 || bad != 0 {
+		t.Fatalf("reseal = %d, %d, %v", n, bad, err)
+	}
+	after, _ := s.FSSessionsState(ctx)
+	if len(after) != 1 || after[0].User != before[0].User || after[0].Password != before[0].Password {
+		t.Fatalf("state after = %+v, before %+v", after, before)
+	}
+	if n, bad, err := s.ResealFSSessions(ctx, make([]byte, 32)); err != nil || n != 0 || bad != 0 {
+		t.Fatalf("second reseal = %d, %d, %v", n, bad, err)
+	}
+}

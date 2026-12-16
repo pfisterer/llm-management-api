@@ -109,6 +109,7 @@ type FSSessionStore interface {
 	FSSession(ctx context.Context, kind, owner string) (FSSession, error) // ErrNotFound when there is none
 	SaveFSSession(ctx context.Context, r FSSession) error
 	DeleteFSSession(ctx context.Context, id string) error
+	SetFSSessionSealed(ctx context.Context, id string, sealed []byte) error // the password sealed again (change of the key)
 }
 
 // MemoryFSSessionStore is an FSSessionStore in memory.
@@ -154,6 +155,18 @@ func (m *MemoryFSSessionStore) SaveFSSession(_ context.Context, r FSSession) err
 	return nil
 }
 
+func (m *MemoryFSSessionStore) SetFSSessionSealed(_ context.Context, id string, sealed []byte) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	r, ok := m.rows[id]
+	if !ok {
+		return ErrNotFound
+	}
+	r.Sealed = sealed
+	m.rows[id] = r
+	return nil
+}
+
 func (m *MemoryFSSessionStore) DeleteFSSession(_ context.Context, id string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -187,6 +200,10 @@ func (g *GormFSSessionStore) FSSession(ctx context.Context, kind, owner string) 
 
 func (g *GormFSSessionStore) SaveFSSession(ctx context.Context, r FSSession) error {
 	return g.db.WithContext(ctx).Create(&r).Error
+}
+
+func (g *GormFSSessionStore) SetFSSessionSealed(ctx context.Context, id string, sealed []byte) error {
+	return g.db.WithContext(ctx).Model(&FSSession{}).Where("id = ?", id).Update("sealed", sealed).Error
 }
 
 func (g *GormFSSessionStore) DeleteFSSession(ctx context.Context, id string) error {
@@ -247,6 +264,41 @@ func (f *fsState) open(r FSSession) (string, error) {
 	}
 	pw, err := f.aead.Open(nil, r.Sealed[:n], r.Sealed[n:], []byte(r.ID))
 	return string(pw), err
+}
+
+// ResealFSSessions is the change of the key (WORKSPACE_CREDENTIALS_KEY_PREVIOUS, the sessions' key derived from it): every session password that the current key does not open but the previous one does is sealed again with the current key; a second run changes nothing. Returns how many were sealed again and how many neither key opens (those stay out of the state push as before).
+func (s *Service) ResealFSSessions(ctx context.Context, previous []byte) (resealed, unreadable int, err error) {
+	if s.fs == nil {
+		return 0, 0, nil
+	}
+	block, err := aes.NewCipher(previous)
+	if err != nil {
+		return 0, 0, fmt.Errorf("previous fileserver key: %w", err)
+	}
+	aead, err := cipher.NewGCM(block)
+	if err != nil {
+		return 0, 0, err
+	}
+	old := &fsState{aead: aead}
+	rows, err := s.fs.store.FSSessions(ctx)
+	if err != nil {
+		return 0, 0, err
+	}
+	for _, r := range rows {
+		if _, err := s.fs.open(r); err == nil {
+			continue
+		}
+		pw, err := old.open(r)
+		if err != nil {
+			unreadable++
+			continue
+		}
+		if err := s.fs.store.SetFSSessionSealed(ctx, r.ID, s.fs.seal(r.ID, pw)); err != nil {
+			return resealed, unreadable, err
+		}
+		resealed++
+	}
+	return resealed, unreadable, nil
 }
 
 func randomHex(n int) string {

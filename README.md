@@ -255,6 +255,7 @@ Never stored: the person's identity — only the HMAC-SHA256 pseudonym under `RE
 | `GPU_HUB_BIND`, `GPU_HUB_TOKEN` | hub listener, default `:8091`, and JupyterHub's token for it; empty token = no hub listener |
 | `WORKSPACES` | profile catalogue and GPU classes as JSON; empty = the defaults |
 | `WORKSPACE_CREDENTIALS_KEY` | seals the projects' tokens for private repositories and registries (base64, 32 bytes); empty = no credentials |
+| `WORKSPACE_CREDENTIALS_KEY_PREVIOUS` | the key before a change of `WORKSPACE_CREDENTIALS_KEY` (base64, 32 bytes): at the start the service seals the projects' tokens and the fileserver sessions' passwords again with the new key (idempotent, logged as "credentials key changed"); remove it after the rollout. During the rolling update the old pod cannot read what the new one sealed, so change the key when no fileserver session is open or accept that the old pod's last state push may leave a session out for a minute |
 | `WORKSPACE_IMAGE_MAX_GB`, `WORKSPACE_IMAGE_HINT_GB` | compressed size above which a project image is refused (admins may save larger ones) and from which it gets a hint |
 | `HARBOR_SCAN_USER`, `HARBOR_SCAN_TOKEN` | robot account that reads Harbor's vulnerability scans of project images; empty = anonymously |
 | `WORKSPACE_GROUP_DIRS_REMOVE` | deleting the folders of removed workspace groups on the fileserver (the fileserver loop has the agent remove them instead of logging `would-remove <path>`): default off, then it only logs what would go |

@@ -29,6 +29,8 @@ secrets:
   gpuInferenceApiKey: ""
   # Seals the projects' tokens for private repositories and registries (base64 of 32 random bytes); empty = projects get no credentials. Changing it makes the stored tokens unreadable.
   workspaceCredentialsKey: ""
+  # The key before a change of workspaceCredentialsKey: at the start the service seals the projects' tokens and the sessions' passwords again with the new key. Remove it after the rollout.
+  workspaceCredentialsKeyPrevious: ""
   # Bearer token of the fileserver's agent (gpu.fileserver).
   fileserverToken: ""
   # Service token at the notification service (notify.url), its serviceTokens entry llm-management-api.
