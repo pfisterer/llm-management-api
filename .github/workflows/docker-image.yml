@@ -22,7 +22,7 @@ jobs:
     steps:
 
       - name: Checkout repository
-        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           # Full history: the release notes are derived from the commits since
           # the previous tag, and a shallow clone has neither.
@@ -102,7 +102,7 @@ jobs:
       # deployment changes until the umbrella chart starts consuming these.
       - name: Set up Helm
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-        uses: azure/setup-helm@1a275c3b69536ee54be43f2070a358922e12c8d4 # v4.3.1
+        uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
 
       - name: Package and push the Helm chart
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
@@ -168,26 +168,26 @@ jobs:
 
       # --- ghcr retention (runs after the push, so counts include the new tag) ---
       # Keep only the newest pre-release "-test.N" tag
-      - uses: dataaxiom/ghcr-cleanup-action@d52806a0dc70b430571a37da1fde39733ffd640f # v1.2.2
+      - uses: dataaxiom/ghcr-cleanup-action@ac45a8c04b1eb4b27974ca79a0a74f344c93664b # v1.3.0
         with:
           use-regex: true
           exclude-tags: '^latest$'
           delete-tags: '^\d+\.\d+\.\d+-test\.\d+$'
           keep-n-tagged: 1
       # Keep the newest 3 stable semver tags (X.Y.Z)
-      - uses: dataaxiom/ghcr-cleanup-action@d52806a0dc70b430571a37da1fde39733ffd640f # v1.2.2
+      - uses: dataaxiom/ghcr-cleanup-action@ac45a8c04b1eb4b27974ca79a0a74f344c93664b # v1.3.0
         with:
           use-regex: true
           exclude-tags: '^latest$'
           delete-tags: '^v?\d+\.\d+\.\d+$'
           keep-n-tagged: 3
       # Delete all old pre-release "-alpha" tags
-      - uses: dataaxiom/ghcr-cleanup-action@d52806a0dc70b430571a37da1fde39733ffd640f # v1.2.2
+      - uses: dataaxiom/ghcr-cleanup-action@ac45a8c04b1eb4b27974ca79a0a74f344c93664b # v1.3.0
         with:
           use-regex: true
           delete-tags: '^.*-alpha$'
       # Clean up untagged / ghost / orphaned leftovers
-      - uses: dataaxiom/ghcr-cleanup-action@d52806a0dc70b430571a37da1fde39733ffd640f # v1.2.2
+      - uses: dataaxiom/ghcr-cleanup-action@ac45a8c04b1eb4b27974ca79a0a74f344c93664b # v1.3.0
         with:
           delete-untagged: true
           delete-ghost-images: true
